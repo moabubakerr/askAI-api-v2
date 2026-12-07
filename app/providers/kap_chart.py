@@ -38,7 +38,7 @@ from app.compute.chart_request import wants_chart
 log = logging.getLogger(__name__)
 
 # SCEAI's indicator tools (the Oxford agent's tools are not here: its figures are not checked)
-VALUE_TOOLS = {"get_indicator_value", "get_time_series"}
+VALUE_TOOLS = {"get_indicator_value", "get_time_series", "query_indicators"}
 NAME_TOOLS = {"find_indicator"}
 _ID = re.compile(r"^cms\.([0-9a-f]{32})\.([aqm])(?:\.(.+))?$")
 _LIST_KEYS = ("series", "points", "observations", "data", "values", "rows", "items", "results")

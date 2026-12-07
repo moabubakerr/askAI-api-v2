@@ -49,6 +49,13 @@ def test_time_series_tool_and_unknown_indicator():
     assert [d["period_label"] for d in spec["data"]] == ["2022", "2023", "2024"]
 
 
+def test_query_rows():
+    rows = [{"indicator_id": IND, "period": f"2025-{m:02d}-01", "value": v, "unit": "%"} for m, v in ((1, -1.1), (2, -0.4), (3, 0.5))]
+    q = {"tool": "query_indicators", "input": {"indicator_id": IND, "frequency": "M"}, "output": {"rows": rows}}
+    spec = kap_chart.chart_for(run([q]), "Show me the inflation trend over 2025")
+    assert spec["chart_type"] == "line" and [d["period_label"] for d in spec["data"]] == ["Jan 2025", "Feb 2025", "Mar 2025"]
+
+
 def test_comparisons():
     two = run([value("2025-04-01", 2.1), value("2026-04-01", 2.62)])
     spec = kap_chart.chart_for(two, "Plot inflation in April 2025 against April 2026")
