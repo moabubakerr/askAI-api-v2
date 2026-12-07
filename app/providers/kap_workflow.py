@@ -126,7 +126,9 @@ def parts_by_source(run: dict) -> dict[str, list]:
 def half_of(run: dict, source: str) -> dict:
     """The run as if its answer were only `source`'s parts (one half of a combined answer)."""
     o = run.get("outcome") or {}
-    return {**run, "outcome": {**o, "parts": parts_by_source(run).get(source, [])}}
+    parts = parts_by_source(run).get(source, [])
+    by = list(dict.fromkeys(b for p in parts for b in p.get("by") or []))  # this half's agents, not the whole run's
+    return {**run, "outcome": {**o, "parts": parts, "by": by}}
 
 
 def oxford_tools(run: dict) -> list[str]:

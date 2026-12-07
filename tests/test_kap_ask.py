@@ -97,6 +97,7 @@ def test_combined_is_one_run_split_in_two(env, monkeypatch):
     r = ask("combined")
     assert env["runs"] == ["askai_combined"]
     assert r.scai.ok and r.scai.answer == SCAI_PART["text"] and r.scai.verified is True
+    assert r.scai.facts_payload["kap"]["answered_by"] == ["askai_composer_agent"]  # SCEAI's half only, not Oxford's agent
     assert r.oxford.ok and r.oxford.answer == OX_PART["text"] and r.oxford.verified is False
     assert "## SCEAI" in r.answer and "## Oxford Economics" in r.answer
     # SCEAI's half is the conversation's turn; both halves are logged against the one run
