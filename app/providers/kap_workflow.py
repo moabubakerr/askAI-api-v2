@@ -27,6 +27,7 @@ whether the code engine answers instead (KAP_FALLBACK_TO_CODE).
 """
 from __future__ import annotations
 
+import json
 import logging
 import time
 from typing import Any, Callable, Optional
@@ -100,12 +101,32 @@ def part_title(part: dict) -> str:
     return "Oxford Economics" if "oxford" in names else "SCEAI"
 
 
+def follow_ups_of(part: dict) -> Optional[list]:
+    """A follow-up step's suggestions when this part is one ({"follow_ups": [...]}), else None. Such a
+    part feeds the reply's follow_ups, never its text."""
+    text = (part.get("text") or "").strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
+    if not text.startswith("{"):
+        return None
+    try:
+        obj = json.loads(text)
+    except ValueError:
+        return None
+    if isinstance(obj, dict) and isinstance(obj.get("follow_ups"), list):
+        return [str(x).strip() for x in obj["follow_ups"] if str(x).strip()]
+    return None
+
+
+def answer_parts(run: dict) -> list:
+    """The parts that are answer text (not empty, not follow-up suggestions)."""
+    return [p for p in ((run.get("outcome") or {}).get("parts") or []) if (p.get("text") or "").strip() and follow_ups_of(p) is None]
+
+
 def render_answer(run: dict) -> str:
     """One part: its text. Several (branches that ran side by side, such as SCEAI
     and Oxford): each under its source's name, in the workflow's order. The
     platform's own join uses step labels ("### askai_oxford_agent"), which are
     names for builders, not for readers."""
-    parts = [p for p in ((run.get("outcome") or {}).get("parts") or []) if (p.get("text") or "").strip()]
+    parts = answer_parts(run)
     if len(parts) <= 1:
         return (parts[0]["text"] if parts else run.get("answer") or "").strip()
     titles = [part_title(p) for p in parts]
@@ -117,9 +138,8 @@ def render_answer(run: dict) -> str:
 def parts_by_source(run: dict) -> dict[str, list]:
     """The answer's parts so far, by who they are from ("SCEAI", "Oxford Economics")."""
     out: dict[str, list] = {}
-    for p in (run.get("outcome") or {}).get("parts") or []:
-        if (p.get("text") or "").strip():
-            out.setdefault(part_title(p), []).append(p)
+    for p in answer_parts(run):
+        out.setdefault(part_title(p), []).append(p)
     return out
 
 
@@ -163,12 +183,15 @@ def result_of(run: dict, question: str, session_state: dict, language: Optional[
             "version": run.get("version"),
             "trace_url": trace_url(run),
             "route": [t for r in (o.get("route") or []) for t in (r.get("to") or [])],
-            "answered_by": o.get("by") or [],
+            # the agents of the answer text (a follow-up step is not one of them)
+            "answered_by": list(dict.fromkeys(b for p in answer_parts(run) for b in p.get("by") or [])) or o.get("by") or [],
             "checks": o.get("checks") or [],
             "verified": o.get("verified"),
-            "parts": [{"source": part_title(p), "step": p.get("label"), "by": p.get("by") or []} for p in (o.get("parts") or [])],
+            "parts": [{"source": part_title(p), "step": p.get("label"), "by": p.get("by") or []} for p in answer_parts(run)],
         },
     }
+    suggested = [f for p in (o.get("parts") or []) for f in (follow_ups_of(p) or [])]
+    has_follow_up_step = any(follow_ups_of(p) is not None for p in (o.get("parts") or []))
     if o.get("verified") is False:
         # The key the response and the message log read as "not verified".
         payload["_verifier_rejected_numbers"] = [c.get("note") for c in o.get("checks") or [] if not c.get("passed")]
@@ -179,7 +202,7 @@ def result_of(run: dict, question: str, session_state: dict, language: Optional[
         chart = None
     if chart:
         payload["chart"] = chart
-    return {
+    result = {
         "answer": answer,
         "answer_for_history": answer,
         "facts_payload": payload,
@@ -190,6 +213,9 @@ def result_of(run: dict, question: str, session_state: dict, language: Optional[
         "language": language,
         "readable": False,
     }
+    if has_follow_up_step:  # the workflow suggests next questions itself (main._follow_ups uses them)
+        result["kap_follow_ups"] = suggested
+    return result
 
 
 # --------------------------------------------------------------------- the platform

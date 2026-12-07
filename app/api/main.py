@@ -224,6 +224,8 @@ def _follow_ups(req: ChatRequest, result: dict) -> list[str]:
     """
     if not settings.FOLLOW_UPS_ENABLED:
         return []
+    if "kap_follow_ups" in result:  # the KAP workflow's own follow-up step suggested these (or none)
+        return list(result["kap_follow_ups"])[:3]
     slots = result.get("turn_slots") or {}
     if not should_suggest(result.get("facts_payload") or {}, slots.get("computation")):
         return []

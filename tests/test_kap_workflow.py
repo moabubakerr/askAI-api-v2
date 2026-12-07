@@ -111,6 +111,23 @@ def test_chart_from_the_run_data(monkeypatch):
     assert result["answer"] == "Inflation in April 2026 was 2.62%." and "chart" not in result["facts_payload"]
 
 
+def test_follow_up_step_is_not_answer_text():
+    """Captured on the stand (7 Dec): Ask AI's Answer step takes the verifier and the follow-up agent."""
+    verifier = {"step": "v1", "label": "Numeric verifier", "kind": "review", "by": ["askai_composer_agent_"],
+                "text": "I could not confirm the inflation trend for every month in 2025 from SCEAI's approved data."}
+    follow = {"step": "f", "label": "askai_followup_agent", "kind": "agent", "by": ["askai_followup_agent"], "text": '{"follow_ups": []}'}
+    run = run_doc("succeeded", ALL_DONE, {**OUTCOME, "parts": [verifier, follow], "by": ["askai_composer_agent_", "askai_followup_agent"]})
+    r = kw.to_result(run, "Show me the inflation trend over 2025", {}, "en")
+    assert r["answer"] == verifier["text"] and r["kap_follow_ups"] == []
+    assert r["facts_payload"]["kap"]["answered_by"] == ["askai_composer_agent_"] and len(r["facts_payload"]["kap"]["parts"]) == 1
+    follow["text"] = '```json\n{"follow_ups": ["Inflation in 2024", "Latest inflation rate"]}\n```'
+    assert kw.to_result(run, "q", {}, "en")["kap_follow_ups"] == ["Inflation in 2024", "Latest inflation rate"]
+    from app.api import main
+    assert main._follow_ups(main.ChatRequest(message="q", session_id="s"), {"kap_follow_ups": ["a", "b", "c", "d"]}) == ["a", "b", "c"]
+    # no follow-up step: the key is absent and Ask AI's own follow-up logic decides
+    assert "kap_follow_ups" not in kw.to_result(run_doc("succeeded", ALL_DONE, OUTCOME, answer="x"), "q", {}, "en")
+
+
 def test_two_parts_are_shown_under_their_sources():
     outcome = {**OUTCOME, "parts": [OUTCOME["parts"][0], {"step": "o", "label": "askai_oxford_agent", "kind": "agent", "by": ["askai_oxford_agent"],
                                                           "text": "Oxford Economics puts inflation at 2.4%."}]}
