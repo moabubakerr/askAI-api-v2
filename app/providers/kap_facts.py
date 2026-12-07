@@ -1,0 +1,166 @@
+"""The facts panel and the sources of an answer from the KAP engine.
+
+The code engine sends `facts` (the figures its answer was written from) and
+`citations` (where each came from) beside the answer, and the frontend renders
+them as the panel under the answer and the Sources list. KAP answers sent both
+empty, so the panel was blank. They are filled here, in the shapes the frontend
+already reads (askai-frontned src/api/types.ts, factsKind), from the same place
+the chart is drawn from: the values KAP's tools returned in the run
+(outcome.data), and only when those are missing the data agent's own facts.
+Never from the composed answer, and nothing is calculated: first, last, highest
+and lowest are values picked from the series, not derived ones.
+
+  one value                         latest value  {period_label, actual, target}
+  one indicator, 2+ periods         trend         {series, first_*, last_*, highest_*, lowest_*}
+  one period, 2+ breakdowns         by country    {rows: [{country, period_label, actual}]}
+  anything else (several indicators) overview     {overview: [{indicator, period_label, actual, unit}]}
+"""
+from __future__ import annotations
+
+import json
+import logging
+from typing import Any, Optional
+
+from app.providers import kap_chart
+from app.providers.kap_chart import Point, series_id
+
+log = logging.getLogger(__name__)
+
+COUNTRY = "Qatar"  # SCEAI's indicators are Qatar's unless a breakdown says otherwise
+
+
+def _fig(x: Optional[float]) -> Optional[str]:
+    """A figure as the frontend expects it: a string (numbers arrive as strings from the code engine too)."""
+    return None if x is None else format(x, ".12g")
+
+
+def data_facts(steps: Optional[list]) -> Optional[dict]:
+    """The data agent's reply ({"indicators": [...], "not_found": ...}), parsed; None when no step has one."""
+    for s in steps or []:
+        if s.get("kind") not in ("agent", "aggregate") or s.get("status") != "done":
+            continue
+        text = (s.get("output") or "").strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
+        try:
+            out = json.loads(text)
+        except ValueError:
+            continue
+        if isinstance(out, dict) and isinstance(out.get("indicators"), list):
+            return out
+    return None
+
+
+def sources(data: Optional[dict]) -> dict[str, str]:
+    """Indicator id (`cms.…` where known) → the data source its values came from, from the
+    provenance KAP's value tools attach to every value."""
+    alias = kap_chart.id_aliases(data)
+    out: dict[str, str] = {}
+
+    def walk(x: Any) -> None:
+        if isinstance(x, dict):
+            p = x.get("provenance")
+            if isinstance(p, dict) and p.get("source"):
+                ind = str(p.get("external_id") or alias.get(str(p.get("indicator_id")), "") or p.get("indicator_id") or "")
+                if ind:
+                    out.setdefault(series_id(ind), str(p["source"]))
+            for v in x.values():
+                walk(v)
+        elif isinstance(x, list):
+            for v in x:
+                walk(v)
+
+    for tool, _, res in kap_chart._tool_calls(data):
+        if tool in kap_chart.VALUE_TOOLS:
+            walk(res)
+    return out
+
+
+def _name_and_unit(group: str, points: list[Point], names: dict[str, str], from_facts: bool) -> tuple[str, str]:
+    entry = (kap_chart.catalogue_entry(group) if not from_facts else None) or {}
+    kap_name = next((n for i, n in sorted(names.items(), key=lambda kv: not kv[0].endswith(".overall")) if series_id(i) == group), None)
+    unit = entry.get("unit_en") or next((p.unit for p in points if p.unit), "")
+    return str(entry.get("name_en") or kap_name or "Indicator").strip(), str(unit or "")
+
+
+def _label(p: Point) -> str:
+    return kap_chart.period_label(p.period, p.freq)
+
+
+def _country(dim: str) -> str:
+    return kap_chart._dim_name(dim) if dim else COUNTRY
+
+
+def _shape(points: list[Point], name: str, unit: str) -> dict:
+    """The facts of one indicator."""
+    ps = sorted(points, key=lambda p: (p.period, p.dimension))
+    periods = {p.period for p in ps}
+    dims = {p.dimension for p in ps}
+    if len(ps) == 1:
+        p = ps[0]
+        return {"indicator": name, "unit": unit, "period_label": _label(p), "actual": _fig(p.value), "target": _fig(p.target)}
+    if len(dims) == 1 and len(periods) >= 2:
+        first, last = ps[0], ps[-1]
+        high = max(ps, key=lambda p: p.value)
+        low = min(ps, key=lambda p: p.value)
+        return {
+            "indicator": name, "unit": unit,
+            "series": [{"period_label": _label(p), "actual": _fig(p.value)} for p in ps],
+            "n_points": len(ps),
+            "first_period": _label(first), "first_value": _fig(first.value),
+            "last_period": _label(last), "last_value": _fig(last.value),
+            "highest_period": _label(high), "highest_value": _fig(high.value),
+            "lowest_period": _label(low), "lowest_value": _fig(low.value),
+        }
+    if len(periods) == 1 and len(dims) >= 2:
+        rows = sorted(ps, key=lambda p: -p.value)
+        return {"indicator": name, "unit": unit, "rows": [{"country": _country(p.dimension), "period_label": _label(p), "actual": _fig(p.value)} for p in rows],
+                "countries_with_no_data": []}
+    return {"overview": [{"indicator": f"{name} ({_country(p.dimension)})" if p.dimension else name, "period_label": _label(p),
+                          "actual": _fig(p.value), "unit": unit} for p in ps]}
+
+
+def facts_for(run: dict) -> tuple[dict, list[dict]]:
+    """(facts, citations) for a finished run; ({}, []) when it has no figures to show."""
+    o = run.get("outcome") or {}
+    if o.get("fallback") or o.get("verified") is False:
+        return {}, []
+    data = o.get("data")
+    agent = data_facts(run.get("steps")) or {}
+    points, names = kap_chart.read_tools(data)
+    from_facts = not points
+    if from_facts:
+        points, names = kap_chart.read_facts(run.get("steps"))
+    facts: dict[str, Any] = {}
+    citations: list[dict] = []
+    if points:
+        groups: dict[str, list[Point]] = {}
+        for p in points:
+            groups.setdefault(series_id(p.indicator_id), []).append(p)
+        found = {g: _name_and_unit(g, ps, names, from_facts) for g, ps in groups.items()}
+        if len(groups) == 1:
+            (g, ps), = groups.items()
+            facts = _shape(ps, *found[g])
+        else:
+            rows = []
+            for g, ps in groups.items():
+                name, unit = found[g]
+                rows += [{"indicator": name, "period_label": _label(p), "actual": _fig(p.value), "unit": unit}
+                         for p in sorted(ps, key=lambda p: (p.period, p.dimension))]
+            facts = {"overview": rows}
+        src = sources(data)
+        agent_src = {str(i.get("name") or ""): str(i.get("source") or "") for i in agent.get("indicators") or [] if isinstance(i, dict)}
+        for g, ps in groups.items():
+            name, _ = found[g]
+            ps = sorted(ps, key=lambda p: p.period)
+            first, last = _label(ps[0]), _label(ps[-1])
+            dims = sorted({p.dimension for p in ps})
+            citations.append({
+                "indicator": name,
+                "data_source": src.get(g) or agent_src.get(name) or next((s for s in agent_src.values() if s), "") or "KAP",
+                "table": "kap",
+                "record_id": f"{run.get('id')}:{g}",
+                "period_label": first if first == last else f"{first} – {last}",
+                "country": ", ".join(_country(d) for d in dims),
+            })
+    if agent.get("not_found"):
+        facts["note"] = str(agent["not_found"])
+    return facts, citations

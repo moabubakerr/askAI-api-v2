@@ -8,10 +8,11 @@ KAP trace), and the chart is built from those results — never from the agents'
 wording — with the same chart_builder, so the frontend sees the same spec.
 
 What the indicator tools return (KAP csv_loader tools, captured on the test stand):
-  find_indicator       [{indicator_id, name_en, …}]
-  get_indicator_value  input {indicator_id, frequency, period_start, dimension} → {value, unit, target_value}
-  get_time_series      input {indicator_id, …} → a list of points (period / period_start / date, value)
-Indicator ids are `cms.<CMS detail id without dashes>.<a|q|m>.<overall | dimension>`
+  find_indicator       [{indicator_id (a UUID), external_id (the cms.… id), name_en, unit, frequency, …}]
+  get_indicator_value  input {indicator_id, frequency, period_start, dimension} → {value, unit, target_value, provenance}
+  get_time_series      input {indicator_id, period_from, period_to} → only a summary (first, last, minimum,
+                       maximum, direction, point_count): not chartable, so trends use one value call per period
+External ids are `cms.<CMS detail id without dashes>.<a|q|m>.<overall | dimension>`
 (platform-api pgsource/kapcsv.py), so the unit and the decimal places come from
 SCEAI's own catalogue, as they do for the code engine.
 
@@ -55,6 +56,7 @@ class Point:
     dimension: str  # "" for the overall series
     value: float
     unit: str = ""
+    target: Optional[float] = None
 
 
 # ------------------------------------------------------------------ reading tool results
@@ -122,34 +124,56 @@ def _point(ind: str, item: dict, args: dict, unit: str = "") -> Optional[Point]:
     freq, dim = _id_parts(ind)
     freq = (str(args.get("frequency") or item.get("frequency") or freq or "a")[:1]).lower()
     dim = str(item.get("dimension") or args.get("dimension") or dim or "").strip()
-    return Point(ind, period, freq, "" if dim.lower() == "overall" else dim, value, str(item.get("unit") or unit or ""))
+    target = _num(item.get("target_value") if "target_value" in item else item.get("target"))
+    return Point(ind, period, freq, "" if dim.lower() == "overall" else dim, value, str(item.get("unit") or unit or ""), target)
+
+
+def _tool_calls(data: Optional[dict]):
+    """(tool, input, output) of every tool call in a run's outcome.data, JSON strings parsed."""
+    for step in (data or {}).get("steps") or []:
+        for t in step.get("tools") or []:
+            args = _obj(t.get("input")) or {}
+            yield t.get("tool"), args if isinstance(args, dict) else {}, _obj(t.get("output"))
+
+
+def id_aliases(data: Optional[dict]) -> dict[str, str]:
+    """KAP's own indicator ids (UUIDs) → the `cms.…` ids they stand for. find_indicator returns both
+    (indicator_id, external_id) and the value tools take the UUID, but only the `cms.…` id says the
+    frequency and the breakdown and leads to SCEAI's catalogue row."""
+    out: dict[str, str] = {}
+    for tool, _, res in _tool_calls(data):
+        if tool in NAME_TOOLS:
+            for r in res if isinstance(res, list) else [res]:
+                if isinstance(r, dict) and r.get("indicator_id") and _ID.match(str(r.get("external_id") or "")):
+                    out[str(r["indicator_id"])] = str(r["external_id"])
+    return out
 
 
 def read_tools(data: Optional[dict]) -> tuple[list[Point], dict[str, str]]:
-    """The data points and indicator names in a run's outcome.data."""
+    """The data points and indicator names in a run's outcome.data (indicator ids as `cms.…` ids
+    where find_indicator gave one)."""
     points: dict[tuple, Point] = {}
     names: dict[str, str] = {}
-    for step in (data or {}).get("steps") or []:
-        for t in step.get("tools") or []:
-            tool, args, out = t.get("tool"), _obj(t.get("input")) or {}, _obj(t.get("output"))
-            args = args if isinstance(args, dict) else {}
-            if tool in NAME_TOOLS:
-                for r in out if isinstance(out, list) else [out]:
-                    if isinstance(r, dict) and r.get("indicator_id") and r.get("name_en"):
-                        names[r["indicator_id"]] = r["name_en"]
-            elif tool in VALUE_TOOLS:
-                ind = str(args.get("indicator_id") or (out.get("indicator_id") if isinstance(out, dict) else "") or "")
-                items: list = []
-                if isinstance(out, list):
-                    items = out
-                elif isinstance(out, dict):
-                    items = next((out[k] for k in _LIST_KEYS if isinstance(out.get(k), list)), None) or [out]
-                unit = out.get("unit", "") if isinstance(out, dict) else ""
-                for it in items:
-                    if isinstance(it, dict):
-                        p = _point(str(it.get("indicator_id") or ind), it, args, unit)
-                        if p:
-                            points[(p.indicator_id, p.period, p.dimension)] = p
+    alias = id_aliases(data)
+    for tool, args, out in _tool_calls(data):
+        if tool in NAME_TOOLS:
+            for r in out if isinstance(out, list) else [out]:
+                if isinstance(r, dict) and r.get("indicator_id") and r.get("name_en"):
+                    names[alias.get(str(r["indicator_id"]), str(r["indicator_id"]))] = r["name_en"]
+        elif tool in VALUE_TOOLS:
+            ind = str(args.get("indicator_id") or (out.get("indicator_id") if isinstance(out, dict) else "") or "")
+            items: list = []
+            if isinstance(out, list):
+                items = out
+            elif isinstance(out, dict):
+                items = next((out[k] for k in _LIST_KEYS if isinstance(out.get(k), list)), None) or [out]
+            unit = out.get("unit", "") if isinstance(out, dict) else ""
+            for it in items:
+                if isinstance(it, dict):
+                    own = str(it.get("indicator_id") or ind)
+                    p = _point(alias.get(own, own), it, args, unit)
+                    if p:
+                        points[(p.indicator_id, p.period, p.dimension)] = p
     return list(points.values()), names
 
 

@@ -35,7 +35,7 @@ from typing import Any, Callable, Optional
 import httpx
 
 from app.core.config import settings
-from app.providers import kap_chart
+from app.providers import kap_chart, kap_facts
 
 log = logging.getLogger(__name__)
 
@@ -202,6 +202,10 @@ def result_of(run: dict, question: str, session_state: dict, language: Optional[
         chart = None
     if chart:
         payload["chart"] = chart
+    try:  # the panel under the answer and its sources, from the same tool results as the chart
+        payload["facts"], payload["citations"] = kap_facts.facts_for(run)
+    except Exception:
+        log.exception("facts for KAP run %s failed", run.get("id"))
     result = {
         "answer": answer,
         "answer_for_history": answer,

@@ -1,0 +1,85 @@
+"""The facts panel and sources of KAP answers (app/providers/kap_facts.py), from KAP's tool results.
+
+The tool shapes are the ones captured on the test stand on 7 Dec 2026 (run 7cd363cc): find_indicator
+returns KAP's UUID as indicator_id and the cms.… id as external_id, and the value tools take the UUID.
+"""
+import pytest
+
+from app.providers import kap_chart, kap_facts
+
+EXT = "cms.e4293295fb4346b07ac508dec461c23d.m.overall"
+UID = "5b6609ec-177e-430c-9a8d-ac4a109063d9"
+FIND = {"tool": "find_indicator", "input": {"text": "inflation"}, "output": [
+    {"indicator_id": "ef546fd2-3ea6-4221-a4d8-b9ce9d9942f5", "external_id": "cms.e4293295fb4346b07ac508dec461c23d.a.overall",
+     "name_en": "Inflation", "unit": "%", "frequency": "A"},
+    {"indicator_id": UID, "external_id": EXT, "name_en": "Inflation", "unit": "%", "frequency": "M"},
+]}
+MONTHS = [-1.14995, -0.26807, 0.13104, 0.63486, 0.08365, 0.06501, 0.66176, 0.73379, 1.14613, 1.10806, 1.38165, 1.95029]
+
+
+def value(period, v, target=None):
+    prov = {"indicator_id": UID, "external_id": EXT, "indicator_name": "Inflation",
+            "period": {"period_type": "month", "period_start": period}, "source": "Haver Analytics"}
+    return {"tool": "get_indicator_value", "input": {"indicator_id": UID, "frequency": "M", "period_start": period},
+            "output": {"value": str(v), "unit": "%", "target_value": target, "data_quality_warning": False, "provenance": prov}}
+
+
+def run(tools, steps=(), verified=True, fallback=False):
+    return {"id": "r1", "status": "succeeded", "steps": list(steps),
+            "outcome": {"verified": verified, "fallback": fallback, "data": {"ready": True, "steps": [{"label": "askai_data_agent", "tools": tools}]}}}
+
+
+@pytest.fixture(autouse=True)
+def catalogue(monkeypatch):
+    rows = {kap_chart.series_id(EXT): {"name_en": "Inflation Rate", "unit_en": "%", "format": "0.00"}}
+    monkeypatch.setattr(kap_chart, "catalogue_entry", lambda ind: rows.get(kap_chart.series_id(ind)))
+
+
+def test_trend_from_value_calls():
+    tools = [FIND] + [value(f"2025-{m:02d}-01", v) for m, v in enumerate(MONTHS, 1)]
+    facts, cites = kap_facts.facts_for(run(tools))
+    assert facts["indicator"] == "Inflation Rate" and facts["unit"] == "%" and facts["n_points"] == 12
+    assert facts["series"][0] == {"period_label": "Jan 2025", "actual": "-1.14995"}
+    assert (facts["first_period"], facts["last_period"], facts["last_value"]) == ("Jan 2025", "Dec 2025", "1.95029")
+    assert (facts["highest_period"], facts["lowest_period"], facts["lowest_value"]) == ("Dec 2025", "Jan 2025", "-1.14995")
+    assert cites == [{"indicator": "Inflation Rate", "data_source": "Haver Analytics", "table": "kap", "record_id": "r1:cms.e4293295fb4346b07ac508dec461c23d.m",
+                      "period_label": "Jan 2025 – Dec 2025", "country": "Qatar"}]
+    # the chart now finds the catalogue row through the external id
+    spec = kap_chart.chart_for(run(tools), "Show me the inflation trend over 2025")
+    assert spec["title"] == "Inflation Rate" and len(spec["data"]) == 12
+
+
+def test_latest_value_with_target():
+    facts, cites = kap_facts.facts_for(run([FIND, value("2026-04-01", 2.62, "3")]))
+    assert facts == {"indicator": "Inflation Rate", "unit": "%", "period_label": "Apr 2026", "actual": "2.62", "target": "3"}
+    assert cites[0]["period_label"] == "Apr 2026"
+
+
+def test_time_series_summary_is_not_read_as_points():
+    """get_time_series returns only first/last/min/max: the agent's facts are used instead."""
+    summary = {"tool": "get_time_series", "input": {"indicator_id": UID, "period_from": "2025-01-01", "period_to": "2025-12-01"},
+               "output": {"chart_id": "x", "point_count": 12, "first": {"value": "-1.14995", "provenance": {"external_id": EXT, "source": "Haver Analytics"}},
+                          "last": {"value": "1.95029"}, "direction": "increased"}}
+    agent = {"node_id": "a3", "kind": "agent", "label": "askai_data_agent", "status": "done",
+             "output": '{"indicators": [{"name": "Inflation", "unit": "%", "values": [{"period": "2025-01-01", "value": -1.14995}, {"period": "2025-12-01", "value": 1.95029}], "source": "Haver Analytics"}], "not_found": null}'}
+    facts, cites = kap_facts.facts_for(run([FIND, summary], steps=[agent]))
+    assert facts["n_points"] == 2 and facts["indicator"] == "Inflation" and "note" not in facts
+    assert cites[0]["data_source"] == "Haver Analytics"
+
+
+def test_several_indicators_and_not_found():
+    gdp = dict(value("2025-01-01", 5.1), input={"indicator_id": "cms.00000000000000000000000000000001.a.overall", "period_start": "2025-01-01", "frequency": "A"})
+    gdp["output"] = {"value": "5.1", "unit": "%"}
+    agent = {"kind": "agent", "status": "done", "output": '{"indicators": [], "not_found": "No target for GDP."}'}
+    facts, cites = kap_facts.facts_for(run([FIND, value("2025-03-01", 0.13104), gdp], steps=[agent]))
+    assert [(r["indicator"], r["period_label"], r["actual"]) for r in facts["overview"]] == [("Inflation Rate", "Mar 2025", "0.13104"), ("Indicator", "2025", "5.1")]
+    assert facts["note"] == "No target for GDP." and len(cites) == 2
+
+
+def test_nothing_to_show():
+    assert kap_facts.facts_for(run([FIND, value("2025-01-01", 1)], fallback=True)) == ({}, [])
+    assert kap_facts.facts_for(run([FIND, value("2025-01-01", 1)], verified=False)) == ({}, [])
+    unavailable = {"tool": "get_indicator_value", "input": {"indicator_id": UID, "period_start": "2025-01-01"},
+                   "output": {"available": False, "limitation": "The source has no value"}}
+    agent = {"kind": "agent", "status": "done", "output": '{"indicators": [{"name": "Inflation", "values": []}], "not_found": "No value for 2025."}'}
+    assert kap_facts.facts_for(run([FIND, unavailable], steps=[agent])) == ({"note": "No value for 2025."}, [])
