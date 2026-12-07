@@ -60,12 +60,14 @@ services:
       # --- Chat model: the VM's vLLM. The served name is "qwen72b" even though
       # the weights are Qwen2.5-32B-Instruct. vLLM 404s on a name mismatch, so
       # this string must stay exactly as-is and must not be "corrected".
-      LLM_BASE_URL: http://vllm:8000/v1
-      LLM_MODEL_NAME: qwen72b
+      # On the KAP test stand vLLM is the container "sceai-stand-vllm": set
+      # LLM_BASE_URL in .env there.
+      LLM_BASE_URL: ${LLM_BASE_URL:-http://vllm:8000/v1}
+      LLM_MODEL_NAME: ${LLM_MODEL_NAME:-qwen72b}
       # Single-model server: there is no separate small router model, so the
       # router/intent/verifier agents point at the same served name. Leaving the
       # Qwen2.5-7B-Instruct default here would 404 every intent classification.
-      ROUTER_MODEL_NAME: qwen72b
+      ROUTER_MODEL_NAME: ${LLM_MODEL_NAME:-qwen72b}
       LLM_API_KEY: not-needed-for-vllm
       # max_model_len is 16384 for prompt + completion combined. 1500 leaves
       # ~14.8k for the prompt, which the composer and the resolver tie-break
@@ -75,8 +77,8 @@ services:
       # --- Embeddings: TEI on CPU. Port 80 inside the network (17800 is only
       # the host-side publish). TEI serves an OpenAI-compatible /v1/embeddings,
       # which is what app/resolvers/embeddings.py's OpenAI client calls.
-      EMBEDDING_BASE_URL: http://tei:80/v1
-      EMBEDDING_MODEL_NAME: BAAI/bge-m3
+      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-http://tei:80/v1}
+      EMBEDDING_MODEL_NAME: ${EMBEDDING_MODEL_NAME:-BAAI/bge-m3}
 
       # --- Database: read-only role. Never point this at ${POSTGRES_USER}.
       POSTGRES_DSN: postgresql://scai_ro:${SCAI_RO_PASSWORD:?set SCAI_RO_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-scai_indicators}
@@ -142,8 +144,8 @@ services:
       ETL_DSN: postgresql://${POSTGRES_USER:-scai_rw}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-scai_indicators}
       CSV_SRC: /srv/data
       # index-articles needs the embedding server; run-etl does not.
-      EMBEDDING_BASE_URL: http://tei:80/v1
-      EMBEDDING_MODEL_NAME: BAAI/bge-m3
+      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-http://tei:80/v1}
+      EMBEDDING_MODEL_NAME: ${EMBEDDING_MODEL_NAME:-BAAI/bge-m3}
     volumes:
       - ./data:/srv/data:ro
     command: ["run-etl"]
