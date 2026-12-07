@@ -56,6 +56,28 @@ def test_query_rows():
     assert spec["chart_type"] == "line" and [d["period_label"] for d in spec["data"]] == ["Jan 2025", "Feb 2025", "Mar 2025"]
 
 
+FACTS_2025 = ('{"question": "Show me the inflation trend over 2025", "language": "en", "indicators": [{"name": "Inflation", "unit": "%", "values": ['
+              + ", ".join('{"period": "2025-%02d-01", "value": %s, "target": null, "flag": null}' % (m, v) for m, v in enumerate(
+                  [-1.14995, -0.26807, 0.13104, 0.63486, 0.08365, 0.06501, 0.66176, 0.73379, 1.14613, 1.10806, 1.38165, 1.95029], 1))
+              + '], "result": {"kind": "trend", "value": null}, "source": "Haver Analytics"}], "not_found": null}')
+
+
+def test_facts_when_the_trace_has_no_tools():
+    """Captured on the stand (7 Dec): the data job's trace could not be linked, so the chart comes from its facts."""
+    r = run([])  # no tool results
+    r["steps"] = [{"node_id": "d", "kind": "agent", "label": "askai_data_agent", "status": "done", "output": FACTS_2025},
+                  {"node_id": "c", "kind": "agent", "label": "askai_composer_agent_", "status": "done", "output": "The inflation rate in 2025 started at -1.15%…"}]
+    spec = kap_chart.chart_for(r, "Show me the inflation trend over 2025")
+    assert spec["chart_type"] == "line" and spec["title"] == "Inflation" and spec["unit"] == "%" and spec["decimal_places"] == 2
+    assert [d["period_label"] for d in spec["data"]][:3] == ["Jan 2025", "Feb 2025", "Mar 2025"] and len(spec["data"]) == 12
+    assert spec["data"][-1] == {"period_label": "Dec 2025", "actual": 1.95029}
+    assert kap_chart._freq_of(["2023-01-01", "2024-01-01"]) == "a" and kap_chart._freq_of(["2024-04-01", "2024-07-01"]) == "q"
+    # a single value in the facts: no chart
+    one = FACTS_2025.split(', {"period": "2025-02-01"')[0] + '], "result": {"kind": "latest", "value": -1.14995}}], "not_found": null}'
+    r["steps"][0]["output"] = one
+    assert kap_chart.chart_for(r, "Chart inflation in January 2025") is None
+
+
 def test_comparisons():
     two = run([value("2025-04-01", 2.1), value("2026-04-01", 2.62)])
     spec = kap_chart.chart_for(two, "Plot inflation in April 2025 against April 2026")

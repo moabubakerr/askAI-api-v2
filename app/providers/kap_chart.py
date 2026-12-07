@@ -207,20 +207,62 @@ def catalogue_entry(indicator_id: str) -> Optional[dict]:
     return None
 
 
+def _freq_of(periods: list[str]) -> str:
+    """a | q | m from the spacing of period start dates."""
+    months = sorted({(int(p[:4]), int(p[5:7])) for p in periods})
+    if all(m == 1 for _, m in months):
+        return "a"
+    if all(m in (1, 4, 7, 10) for _, m in months):
+        return "q"
+    return "m"
+
+
+def read_facts(steps: Optional[list]) -> tuple[list[Point], dict[str, str]]:
+    """The data step's own facts: the JSON object the data agent replies with
+    ({"indicators": [{"name", "unit", "values": [{"period", "value"}]}]}), copied from its tool results
+    by its instructions. Read when the trace has no tool results (a trace that could not be linked)."""
+    points: list[Point] = []
+    names: dict[str, str] = {}
+    for s in steps or []:
+        if s.get("kind") not in ("agent", "aggregate") or s.get("status") != "done":
+            continue
+        out = _obj((s.get("output") or "").strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip())
+        if not isinstance(out, dict) or not isinstance(out.get("indicators"), list):
+            continue
+        for k, ind in enumerate(out["indicators"]):
+            if not isinstance(ind, dict):
+                continue
+            key = f"facts.{k}.{ind.get('name') or 'indicator'}"
+            rows = [(v, _iso(v.get("period"))) for v in ind.get("values") or [] if isinstance(v, dict)]
+            rows = [(v, p) for v, p in rows if p and _num(v.get("value")) is not None]
+            freq = _freq_of([p for _, p in rows]) if rows else "a"
+            names[key] = str(ind.get("name") or "Indicator")
+            for v, p in rows:
+                points.append(Point(key, p, freq, str(v.get("dimension") or ""), _num(v.get("value")), str(ind.get("unit") or "")))
+        if points:
+            break  # the first data step's facts
+    return list({(p.indicator_id, p.period, p.dimension): p for p in points}.values()), names
+
+
 def chart_for(run: dict, question: str) -> Optional[dict]:
-    """The chart spec for a finished run, or None."""
+    """The chart spec for a finished run, or None. From the data tools' results in the traces; when
+    those are missing, from the data step's facts (never from the composed answer)."""
     o = run.get("outcome") or {}
     if o.get("fallback") or o.get("verified") is False:
         return None
     points, names = read_tools(o.get("data"))
+    from_facts = not shape(points)[0]
+    if from_facts:
+        points, names = read_facts(run.get("steps"))
     ctype, facts, ind = shape(points)
     if not ctype or not wants_chart(question, ctype):
         return None
-    entry = catalogue_entry(ind) or {}
+    entry = (catalogue_entry(ind) if not from_facts else None) or {}
     unit = entry.get("unit_en") or next((p.unit for p in points if series_id(p.indicator_id) == ind and p.unit), "")
     kap_name = next((n for i, n in sorted(names.items(), key=lambda kv: not kv[0].endswith(".overall")) if series_id(i) == ind), None)
     name = entry.get("name_en") or kap_name or "Indicator"
-    spec = build_chart_spec(ctype, facts, name.strip(), unit, entry.get("format"))
+    # facts carry no catalogue id: 2 decimals, as the composer writes them
+    spec = build_chart_spec(ctype, facts, name.strip(), unit, entry.get("format") or ("0.00" if from_facts else None))
     if spec:
         spec["source"] = "kap"
     return spec
