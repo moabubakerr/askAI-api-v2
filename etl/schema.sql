@@ -404,7 +404,9 @@ CREATE TABLE chat_messages (
     period_label   TEXT,
     verified       BOOLEAN,                  -- the numeric verifier accepted the wording
     readable       BOOLEAN,
-    latency_ms     INTEGER
+    latency_ms     INTEGER,
+    engine         TEXT,                     -- 'code' | 'kap' | 'code-fallback' (KAP could not answer)
+    kap_run_id     TEXT                      -- the KAP workflow run; its trace is in the KAP console
 );
 CREATE INDEX idx_chat_messages_session ON chat_messages(session_id, asked_at);
 CREATE INDEX idx_chat_messages_asked ON chat_messages(asked_at DESC);

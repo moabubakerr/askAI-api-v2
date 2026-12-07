@@ -1,0 +1,226 @@
+"""Charts for answers from the KAP engine, drawn from the data KAP's tools returned.
+
+The code engine draws a chart from the same rows its answer was written from
+(app/compute/chart_builder.py), so the chart cannot show a number the text does
+not. The KAP engine keeps that rule: the platform hands back the tool calls of
+the run's agents (GET …/workflow-runs/{id}?include=data, read from each agent's
+KAP trace), and the chart is built from those results — never from the agents'
+wording — with the same chart_builder, so the frontend sees the same spec.
+
+What the indicator tools return (KAP csv_loader tools, captured on the test stand):
+  find_indicator       [{indicator_id, name_en, …}]
+  get_indicator_value  input {indicator_id, frequency, period_start, dimension} → {value, unit, target_value}
+  get_time_series      input {indicator_id, …} → a list of points (period / period_start / date, value)
+Indicator ids are `cms.<CMS detail id without dashes>.<a|q|m>.<overall | dimension>`
+(platform-api pgsource/kapcsv.py), so the unit and the decimal places come from
+SCEAI's own catalogue, as they do for the code engine.
+
+Which chart (the code engine's lookup, chart_builder.CHART_TYPE_BY_COMPUTATION):
+  one indicator, 3+ periods, one breakdown     trend (line)
+  one indicator, 2 periods                     period_comparison (bar)
+  one indicator, one period, 2+ breakdowns     country_comparison (bar)
+  anything else (a single value, …)            no chart
+Drawn when the question asks for a chart or it is a trend (chart_request.wants_chart),
+never when the run's checks rejected the answer, and never from Oxford's data.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import re
+from dataclasses import dataclass
+from datetime import date
+from typing import Any, Optional
+
+from app.compute.chart_builder import build_chart_spec
+from app.compute.chart_request import wants_chart
+
+log = logging.getLogger(__name__)
+
+# SCEAI's indicator tools (the Oxford agent's tools are not here: its figures are not checked)
+VALUE_TOOLS = {"get_indicator_value", "get_time_series"}
+NAME_TOOLS = {"find_indicator"}
+_ID = re.compile(r"^cms\.([0-9a-f]{32})\.([aqm])(?:\.(.+))?$")
+_LIST_KEYS = ("series", "points", "observations", "data", "values", "rows", "items", "results")
+_PERIOD_KEYS = ("period_start", "period", "date", "period_date", "period_label")
+_VALUE_KEYS = ("value", "actual")
+_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+
+@dataclass(frozen=True)
+class Point:
+    indicator_id: str
+    period: str  # ISO date of the period's start
+    freq: str  # a | q | m
+    dimension: str  # "" for the overall series
+    value: float
+    unit: str = ""
+
+
+# ------------------------------------------------------------------ reading tool results
+def _obj(x: Any) -> Any:
+    if isinstance(x, str):
+        try:
+            return json.loads(x)
+        except ValueError:
+            return x
+    return x
+
+
+def _num(x: Any) -> Optional[float]:
+    if isinstance(x, bool) or x is None:
+        return None
+    try:
+        return float(str(x).replace(",", "").strip())
+    except ValueError:
+        return None
+
+
+def _iso(x: Any) -> Optional[str]:
+    s = str(x or "").strip()
+    m = re.match(r"^(\d{4})-(\d{2})(?:-(\d{2}))?", s)
+    if m:
+        return f"{m.group(1)}-{m.group(2)}-{m.group(3) or '01'}"
+    m = re.match(r"^(\d{4})[- ]?Q([1-4])$", s, re.I) or re.match(r"^Q([1-4])[- ](\d{4})$", s, re.I)
+    if m:
+        year, q = (m.group(1), m.group(2)) if len(m.group(1)) == 4 else (m.group(2), m.group(1))
+        return f"{year}-{(int(q) - 1) * 3 + 1:02d}-01"
+    if re.match(r"^\d{4}$", s):
+        return f"{s}-01-01"
+    return None
+
+
+def _id_parts(indicator_id: str) -> tuple[str, str]:
+    """(frequency, dimension) from a KAP indicator id; ('', '') when it is not one."""
+    m = _ID.match(indicator_id or "")
+    if not m:
+        return "", ""
+    return m.group(2), "" if m.group(3) in (None, "overall") else m.group(3)
+
+
+def series_id(indicator_id: str) -> str:
+    """`cms.<hex>.<f>`: the indicator without its breakdown, so Qatar's and Saudi Arabia's rows of one
+    indicator compare. Ids of another form are kept as they are."""
+    m = _ID.match(indicator_id or "")
+    return f"cms.{m.group(1)}.{m.group(2)}" if m else indicator_id
+
+
+def detail_id(indicator_id: str) -> Optional[str]:
+    """SCEAI's CMS detail id (a UUID) inside a KAP indicator id."""
+    m = _ID.match(indicator_id or "")
+    if not m:
+        return None
+    h = m.group(1)
+    return f"{h[:8]}-{h[8:12]}-{h[12:16]}-{h[16:20]}-{h[20:]}"
+
+
+def _point(ind: str, item: dict, args: dict, unit: str = "") -> Optional[Point]:
+    value = next((_num(item.get(k)) for k in _VALUE_KEYS if _num(item.get(k)) is not None), None)
+    period = next((_iso(item.get(k)) for k in _PERIOD_KEYS if _iso(item.get(k))), None) or _iso(args.get("period_start") or args.get("period"))
+    if value is None or not period or not ind:
+        return None
+    freq, dim = _id_parts(ind)
+    freq = (str(args.get("frequency") or item.get("frequency") or freq or "a")[:1]).lower()
+    dim = str(item.get("dimension") or args.get("dimension") or dim or "").strip()
+    return Point(ind, period, freq, "" if dim.lower() == "overall" else dim, value, str(item.get("unit") or unit or ""))
+
+
+def read_tools(data: Optional[dict]) -> tuple[list[Point], dict[str, str]]:
+    """The data points and indicator names in a run's outcome.data."""
+    points: dict[tuple, Point] = {}
+    names: dict[str, str] = {}
+    for step in (data or {}).get("steps") or []:
+        for t in step.get("tools") or []:
+            tool, args, out = t.get("tool"), _obj(t.get("input")) or {}, _obj(t.get("output"))
+            args = args if isinstance(args, dict) else {}
+            if tool in NAME_TOOLS:
+                for r in out if isinstance(out, list) else [out]:
+                    if isinstance(r, dict) and r.get("indicator_id") and r.get("name_en"):
+                        names[r["indicator_id"]] = r["name_en"]
+            elif tool in VALUE_TOOLS:
+                ind = str(args.get("indicator_id") or (out.get("indicator_id") if isinstance(out, dict) else "") or "")
+                items: list = []
+                if isinstance(out, list):
+                    items = out
+                elif isinstance(out, dict):
+                    items = next((out[k] for k in _LIST_KEYS if isinstance(out.get(k), list)), None) or [out]
+                unit = out.get("unit", "") if isinstance(out, dict) else ""
+                for it in items:
+                    if isinstance(it, dict):
+                        p = _point(str(it.get("indicator_id") or ind), it, args, unit)
+                        if p:
+                            points[(p.indicator_id, p.period, p.dimension)] = p
+    return list(points.values()), names
+
+
+# ------------------------------------------------------------------ the chart
+def period_label(iso: str, freq: str) -> str:
+    d = date.fromisoformat(iso)
+    if freq == "m":
+        return f"{_MONTHS[d.month - 1]} {d.year}"
+    if freq == "q":
+        return f"Q{(d.month - 1) // 3 + 1} {d.year}"
+    return str(d.year)
+
+
+def shape(points: list[Point]) -> tuple[Optional[str], dict, Optional[str]]:
+    """(computation type, facts as chart_builder reads them, indicator id) for the indicator with
+    the most data points; (None, {}, None) when the data is not chart-shaped."""
+    if not points:
+        return None, {}, None
+    by_ind: dict[str, list[Point]] = {}
+    for p in points:  # one series per indicator, its breakdowns (countries, sectors) together
+        by_ind.setdefault(series_id(p.indicator_id), []).append(p)
+    ind, ps = max(by_ind.items(), key=lambda kv: len(kv[1]))
+    periods = sorted({p.period for p in ps})
+    dims = sorted({p.dimension for p in ps})
+    label = lambda p: period_label(p.period, p.freq)  # noqa: E731
+    if len(dims) == 1 and len(periods) >= 3:
+        series = sorted(ps, key=lambda p: p.period)
+        return "trend", {"series": [{"period_label": label(p), "actual": p.value} for p in series]}, ind
+    if len(dims) == 1 and len(periods) == 2:
+        a, b = sorted(ps, key=lambda p: p.period)
+        return "period_comparison", {"period_a": label(a), "value_a": a.value, "period_b": label(b), "value_b": b.value}, ind
+    if len(periods) == 1 and len(dims) >= 2:
+        rows = [{"country": _dim_name(p.dimension), "actual": p.value, "period_label": label(p)} for p in sorted(ps, key=lambda p: -p.value)]
+        return "country_comparison", {"rows": rows, "countries_with_no_data": []}, ind
+    return None, {}, None
+
+
+def _dim_name(dim: str) -> str:
+    return dim.replace("_", " ").strip().title() if dim == dim.lower() else dim
+
+
+def catalogue_entry(indicator_id: str) -> Optional[dict]:
+    """SCEAI's catalogue row (name_en, unit_en, format) for a KAP indicator id, if the database answers."""
+    did = detail_id(indicator_id)
+    if not did:
+        return None
+    try:
+        from app.resolvers.indicator_resolver import _fetch_catalog
+        for row in _fetch_catalog():
+            for key in ("indicator_detail_id", "published_detail_id"):
+                if str(row.get(key) or "").lower() == did:
+                    return row
+    except Exception as exc:  # the chart is optional: no catalogue, KAP's own name and unit
+        log.warning("catalogue lookup for %s failed: %s", indicator_id, exc)
+    return None
+
+
+def chart_for(run: dict, question: str) -> Optional[dict]:
+    """The chart spec for a finished run, or None."""
+    o = run.get("outcome") or {}
+    if o.get("fallback") or o.get("verified") is False:
+        return None
+    points, names = read_tools(o.get("data"))
+    ctype, facts, ind = shape(points)
+    if not ctype or not wants_chart(question, ctype):
+        return None
+    entry = catalogue_entry(ind) or {}
+    unit = entry.get("unit_en") or next((p.unit for p in points if series_id(p.indicator_id) == ind and p.unit), "")
+    kap_name = next((n for i, n in sorted(names.items(), key=lambda kv: not kv[0].endswith(".overall")) if series_id(i) == ind), None)
+    name = entry.get("name_en") or kap_name or "Indicator"
+    spec = build_chart_spec(ctype, facts, name.strip(), unit, entry.get("format"))
+    if spec:
+        spec["source"] = "kap"
+    return spec

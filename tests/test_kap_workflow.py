@@ -1,0 +1,163 @@
+"""The KAP answer engine (app/providers/kap_workflow.py) against a fake platform API."""
+import json
+
+import httpx
+import pytest
+
+from app.core.config import settings
+from app.providers import kap_workflow as kw
+
+TENANT = "71b6c98a-7f7a-4a8b-ab31-132c85bdc88b"
+RUNS = f"/api/t/{TENANT}/workflow-runs"
+
+
+@pytest.fixture(autouse=True)
+def kap_settings(monkeypatch):
+    for k, v in {"ASKAI_ENGINE": "kap", "KAP_PLATFORM_URL": "http://platform", "KAP_PLATFORM_API_KEY": "k1", "KAP_TENANT_ID": TENANT,
+                 "KAP_WORKFLOW_ID": "askai_combined", "KAP_WORKFLOW_VERSION": "", "KAP_TIMEOUT_S": 5.0, "KAP_POLL_S": 0.1,
+                 "KAP_HISTORY_TURNS": 2, "KAP_CONSOLE_URL": "https://console/p/askai/"}.items():
+        monkeypatch.setattr(settings, k, v)
+
+
+def step(nid, kind, label, status):
+    return {"node_id": nid, "kind": kind, "label": label, "status": status, "note": None}
+
+
+ROUTER_DONE = [step("in", "entry", "Request", "done"), step("r", "router", "Router", "done"), step("d", "agent", "askai_data_agent", "running"),
+               step("c", "agent", "askai_composer_agent", "pending"), step("v", "review", "Numeric verifier", "pending"), step("out", "output", "Answer", "pending")]
+ALL_DONE = [{**s, "status": "done"} for s in ROUTER_DONE]
+OUTCOME = {"parts": [{"step": "v", "label": "Numeric verifier", "kind": "review", "by": ["askai_composer_agent"], "text": "Inflation in April 2026 was 2.62%."}],
+           "by": ["askai_composer_agent"], "route": [{"step": "r", "label": "Router", "to": ["askai_data_agent"]}],
+           "checks": [{"step": "v", "label": "Numeric verifier", "passed": True, "note": "ok"}], "verified": True, "fallback": False}
+
+
+def run_doc(status, steps, outcome=None, answer=None, error=None):
+    return {"id": "run-1", "workflow_id": "askai_combined", "version": "v2", "status": status, "answer": answer, "error": error,
+            "steps": steps, "outcome": outcome or {"parts": [], "by": [], "route": [], "checks": [], "verified": None, "fallback": False}}
+
+
+class Platform:
+    """Answers POST with the first document, then each GET with the next."""
+
+    def __init__(self, docs, start_status=201):
+        self.docs, self.start_status, self.requests = list(docs), start_status, []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        if request.method == "POST" and request.url.path.endswith("/cancel"):
+            return httpx.Response(200, json=self.docs[-1])
+        if request.method == "POST":
+            if self.start_status >= 400:
+                return httpx.Response(self.start_status, json={"type": "workflow_invalid", "message": "The workflow cannot run: no path."})
+            return httpx.Response(201, json=self.docs.pop(0))
+        return httpx.Response(200, json=self.docs.pop(0) if len(self.docs) > 1 else self.docs[0])
+
+
+def client_for(platform, clock=None):
+    http = httpx.Client(base_url="http://platform", transport=httpx.MockTransport(platform), headers={"Authorization": "Bearer k1"})
+    t = {"now": 0.0}
+
+    def sleep(s):
+        t["now"] += s
+
+    return kw.KapWorkflowClient(http, sleep=sleep, clock=clock or (lambda: t["now"]))
+
+
+HISTORY = [{"user": "Hello", "assistant": "Hi, I am ASK AI."}, {"user": "What was inflation in March 2026?", "assistant": "It was 2.5%."},
+           {"user": "And in April?", "assistant": "2.62%."}]
+
+
+def test_answer_from_a_run():
+    platform = Platform([run_doc("queued", ROUTER_DONE[:1] + [{**s, "status": "pending"} for s in ROUTER_DONE[1:]]), run_doc("running", ROUTER_DONE),
+                         run_doc("succeeded", ALL_DONE, OUTCOME, answer="Inflation in April 2026 was 2.62%.")])
+    stages = []
+    result = kw.answer("What is the latest inflation rate?", session_id="s-1", message_id="m-1", history=HISTORY, session_state={"turn_index": 3},
+                       language="en", progress=lambda name, detail: stages.append((name, detail.get("step"))), client=client_for(platform))
+
+    body = json.loads(platform.requests[0].content)
+    assert platform.requests[0].url.path == RUNS and platform.requests[0].headers["Authorization"] == "Bearer k1"
+    assert body["workflow_id"] == "askai_combined" and body["trigger"] == "app" and body["input"] == "What is the latest inflation rate?"
+    assert body["meta"] == {"source": "askai", "session_id": "s-1", "message_id": "m-1"} and "version" not in body
+    assert body["context"] == "User: What was inflation in March 2026?\nAssistant: It was 2.5%.\nUser: And in April?\nAssistant: 2.62%."  # last 2 turns
+
+    assert result["answer"] == "Inflation in April 2026 was 2.62%." and result["session_state"] == {"turn_index": 3} and result["readable"] is False
+    kap = result["facts_payload"]["kap"]
+    assert result["facts_payload"]["ok"] is True and "_verifier_rejected_numbers" not in result["facts_payload"]
+    assert kap["run_id"] == "run-1" and kap["trace_url"] == "https://console/p/askai/workflows/askai_combined/runs/run-1"
+    assert kap["route"] == ["askai_data_agent"] and kap["verified"] is True and kap["parts"] == [{"source": "SCEAI", "step": "Numeric verifier", "by": ["askai_composer_agent"]}]
+    # each step announced once, as the pipeline's stage names
+    assert stages == [("understanding", None), ("routed", "Router"), ("retrieving", "askai_data_agent"), ("composing", "askai_composer_agent"), ("verifying", "Numeric verifier")]
+
+
+def test_chart_from_the_run_data(monkeypatch):
+    from app.providers import kap_chart
+    monkeypatch.setattr(kap_chart, "catalogue_entry", lambda ind: None)
+    monkeypatch.setattr(settings, "KAP_DATA_WAIT_S", 2.0)
+    ind = "cms.72c12e80da0c58cd81c3b7ec98b82bb0.m.overall"
+    tools = [{"tool": "get_indicator_value", "input": {"indicator_id": ind, "period_start": f"2026-0{m}-01"}, "output": {"value": v, "unit": "%"}}
+             for m, v in ((1, 3.1), (2, 3.0), (3, 2.9))]
+    done = run_doc("succeeded", ALL_DONE, OUTCOME, answer="x")
+    pending = {**done, "outcome": {**OUTCOME, "data": {"ready": False, "steps": []}}}
+    ready = {**done, "outcome": {**OUTCOME, "data": {"ready": True, "steps": [{"step": "d", "label": "askai_data_agent", "tools": tools}]}}}
+    platform = Platform([done, done, pending, ready])
+    result = kw.answer("How has inflation been trending?", session_id="s", message_id="m", history=[], session_state={}, client=client_for(platform))
+    gets = [r for r in platform.requests if r.method == "GET"]
+    assert [r.url.params.get("include") for r in gets] == ["data", "data", "data"]  # finished at once: its data, until the trace is ready
+    chart = result["facts_payload"]["chart"]
+    assert chart["chart_type"] == "line" and [d["actual"] for d in chart["data"]] == [3.1, 3.0, 2.9]
+    # data never ready: the answer comes without a chart, after KAP_DATA_WAIT_S
+    platform = Platform([done, done, pending])
+    result = kw.answer("How has inflation been trending?", session_id="s", message_id="m", history=[], session_state={}, client=client_for(platform))
+    assert result["answer"] == "Inflation in April 2026 was 2.62%." and "chart" not in result["facts_payload"]
+
+
+def test_two_parts_are_shown_under_their_sources():
+    outcome = {**OUTCOME, "parts": [OUTCOME["parts"][0], {"step": "o", "label": "askai_oxford_agent", "kind": "agent", "by": ["askai_oxford_agent"],
+                                                          "text": "Oxford Economics puts inflation at 2.4%."}]}
+    run = run_doc("succeeded", ALL_DONE, outcome, answer="### Numeric verifier\n...\n\n### askai_oxford_agent\n...")
+    assert kw.render_answer(run) == "**SCEAI**\n\nInflation in April 2026 was 2.62%.\n\n**Oxford Economics**\n\nOxford Economics puts inflation at 2.4%."
+
+
+def test_fallback_and_failed_check_are_recorded_as_such():
+    outcome = {"parts": [{"step": "nc", "label": "Not confirmed", "kind": "fallback", "by": ["Not confirmed"], "text": "ASK AI could not confirm this."}],
+               "by": ["Not confirmed"], "route": [], "checks": [{"step": "v", "label": "Numeric verifier", "passed": False, "note": "4.71 is not in the results"}],
+               "verified": False, "fallback": True}
+    result = kw.to_result(run_doc("succeeded", ALL_DONE, outcome, answer="ASK AI could not confirm this."), "q", {}, "en")
+    p = result["facts_payload"]
+    assert p["ok"] is False and p["_verifier_rejected_numbers"] == ["4.71 is not in the results"] and result["answer"] == "ASK AI could not confirm this."
+
+
+def test_failures_raise_kap_unavailable(monkeypatch):
+    with pytest.raises(kw.KapUnavailable, match="refused the request \\(422\\): The workflow cannot run"):
+        kw.answer("q", session_id="s", message_id="m", history=[], session_state={}, client=client_for(Platform([run_doc("queued", [])], start_status=422)))
+    with pytest.raises(kw.KapUnavailable, match="run failed: Router: no path"):
+        kw.answer("q", session_id="s", message_id="m", history=[], session_state={},
+                  client=client_for(Platform([run_doc("queued", []), run_doc("failed", ALL_DONE, error="Router: no path")])))
+    # too slow: cancelled, then refused
+    slow = Platform([run_doc("queued", []), run_doc("running", ROUTER_DONE)])
+    with pytest.raises(kw.KapUnavailable, match="within 5 s"):
+        kw.answer("q", session_id="s", message_id="m", history=[], session_state={}, client=client_for(slow))
+    assert slow.requests[-1].url.path == f"{RUNS}/run-1/cancel"
+
+    def down(request):
+        raise httpx.ConnectError("connection refused")
+
+    with pytest.raises(kw.KapUnavailable, match="could not be reached"):
+        kw.answer("q", session_id="s", message_id="m", history=[], session_state={}, client=client_for(down))
+    monkeypatch.setattr(settings, "KAP_PLATFORM_API_KEY", "")
+    with pytest.raises(kw.KapUnavailable, match="not configured"):
+        kw.answer("q", session_id="s", message_id="m", history=[], session_state={})
+
+
+def test_switch_and_helpers(monkeypatch):
+    assert kw.enabled()
+    monkeypatch.setattr(settings, "ASKAI_ENGINE", "code")
+    assert not kw.enabled()
+    assert kw.render_history(HISTORY, 0) == "" and kw.render_history(None) == ""
+    assert kw.stage_of({"kind": "output"}) is None and kw.stage_of({"kind": "agent", "label": "askai_oxford_agent"}) == "retrieving"
+    monkeypatch.setattr(settings, "KAP_CONSOLE_URL", "")
+    assert kw.trace_url({"id": "r"}) is None
+    monkeypatch.setattr(settings, "KAP_WORKFLOW_VERSION", "v3")
+    platform = Platform([run_doc("queued", []), run_doc("succeeded", ALL_DONE, OUTCOME, answer="x")])
+    kw.answer("q", session_id="s", message_id="m", history=[], session_state={}, client=client_for(platform))
+    assert json.loads(platform.requests[0].content)["version"] == "v3"

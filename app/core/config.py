@@ -73,6 +73,43 @@ class Settings(BaseSettings):
     # everywhere without a deploy. See app/agents/followup_agent.py.
     FOLLOW_UPS_ENABLED: bool = True
 
+    # --- KAP (answer engine) ---
+    # Which engine answers /chat. "code" is the pipeline in this repository
+    # (app/core/graph_v2.py). "kap" sends each question to a workflow on the KAP
+    # platform, where every step, agent and tool call of the answer is traced
+    # and visible in the KAP console. See app/providers/kap_workflow.py.
+    ASKAI_ENGINE: str = "code"
+    # The platform API (not KAP itself): it runs the workflow and records it.
+    KAP_PLATFORM_URL: str = "http://localhost:8080"
+    KAP_PLATFORM_API_KEY: str = ""
+    KAP_TENANT_ID: str = ""
+    KAP_WORKFLOW_ID: str = "askai_ask_ai"
+    # Empty runs the workflow's Published version — the one that passed its
+    # evaluation. Set a version ("v3") only to try a draft on purpose.
+    KAP_WORKFLOW_VERSION: str = ""
+    # A whole answer, every step included. Runs past it are cancelled.
+    KAP_TIMEOUT_S: float = 90.0
+    KAP_POLL_S: float = 0.7
+    # Earlier turns sent with each question, so "and in 2024?" can be answered.
+    KAP_HISTORY_TURNS: int = 4
+    # When KAP cannot answer (down, refused, timed out), answer with the code
+    # engine instead of an error. The reply records which engine answered.
+    KAP_FALLBACK_TO_CODE: bool = True
+    # Base of trace links, the console's project URL, e.g.
+    # "https://kap-console.example/p/askai". Empty: no link.
+    KAP_CONSOLE_URL: str = ""
+    # Charts come from the tool results in the agents' KAP traces, which are
+    # linked a few seconds after each agent finishes: wait this long for them
+    # after the run ends, then answer without a chart.
+    KAP_DATA_WAIT_S: float = 3.0
+    # /ask with the KAP engine. source=oxford runs this workflow (e.g. Request →
+    # askai_oxford_agent → Answer); source=combined runs this one, whose Answer
+    # step takes a SCEAI branch and an Oxford branch, and splits its answer into
+    # the two halves. Empty: that source is answered as without KAP (Oxford
+    # called directly; combined = the SCEAI workflow and Oxford side by side).
+    KAP_OXFORD_WORKFLOW_ID: str = ""
+    KAP_COMBINED_WORKFLOW_ID: str = ""
+
     # --- App ---
     APP_ENV: str = "on_prem"
     LOG_LEVEL: str = "INFO"

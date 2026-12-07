@@ -8,6 +8,7 @@ Single-process and in-memory — see that module before running more than one
 replica.
 """
 import json
+import logging
 import queue
 import threading
 import time
@@ -24,6 +25,7 @@ from app.core.graph_v2 import handle_message
 from app.core.config import settings
 from app.agents.followup_agent import should_suggest, suggest_follow_ups
 from app.providers import oxford
+from app.providers import kap_workflow
 from app.core.reading import read_message
 from app.core.conversation import conversations
 from app.core.messages import detect_language
@@ -31,6 +33,8 @@ from app.db import feedback as feedback_store
 from app.db import message_log
 from app.api.admin import router as admin_router
 from app.api.admin_auth import warn_if_default_password
+
+log = logging.getLogger(__name__)
 
 app = FastAPI(title="SCEAI Economic Data Assistant", version="2.0.0")
 app.include_router(admin_router)
@@ -151,14 +155,8 @@ def _run_chat(req: ChatRequest, progress=None, endpoint: str = "chat") -> tuple[
     undifferentiated bucket in /admin/stats.
     """
     started = time.perf_counter()
-    result = handle_message(
-        user_message=req.message,
-        conversation_context=_context_for(req),
-        session_state=conversations.get_state(req.session_id),
-        history=conversations.recent_turns(req.session_id),
-        progress=progress,
-    )
     message_id = str(uuid.uuid4())
+    result = _answer(req, message_id, progress)
     # The answer WITHOUT its sources footer. The store feeds both the router's
     # transcript and the Composer's history, and neither needs the block — it is
     # rendered deterministically every turn, and shown to the Composer as an
@@ -175,8 +173,47 @@ def _run_chat(req: ChatRequest, progress=None, endpoint: str = "chat") -> tuple[
                      payload=result["facts_payload"],
                      language=_language_of(req.message),
                      readable=result.get("readable", False),
-                     latency_ms=latency_ms)
+                     latency_ms=latency_ms,
+                     engine_name=result.get("engine", "code"),
+                     kap_run_id=((result.get("facts_payload") or {}).get("kap") or {}).get("run_id"))
     return result, message_id, latency_ms
+
+
+def _answer(req: ChatRequest, message_id: str, progress=None) -> dict:
+    """The answer to one turn, from the engine ASKAI_ENGINE names.
+
+    "kap": the KAP workflow (app/providers/kap_workflow.py), which records the
+    run step by step for the KAP console. If KAP cannot answer and
+    KAP_FALLBACK_TO_CODE is on, the code engine answers instead; the result says
+    which engine did ("engine": "kap" | "code" | "code-fallback") and, for a
+    fallback, why — so the admin log shows every question KAP missed.
+    """
+    kap_error = None
+    if kap_workflow.enabled():
+        try:
+            result = kap_workflow.answer(
+                req.message, session_id=req.session_id, message_id=message_id,
+                history=conversations.recent_turns(req.session_id),
+                session_state=conversations.get_state(req.session_id),
+                language=_language_of(req.message), progress=progress)
+            result["engine"] = "kap"
+            return result
+        except kap_workflow.KapUnavailable as exc:
+            if not settings.KAP_FALLBACK_TO_CODE:
+                raise
+            kap_error = str(exc)
+            log.warning("KAP engine could not answer; the code engine answers instead: %s", exc)
+    result = handle_message(
+        user_message=req.message,
+        conversation_context=_context_for(req),
+        session_state=conversations.get_state(req.session_id),
+        history=conversations.recent_turns(req.session_id),
+        progress=progress,
+    )
+    result["engine"] = "code-fallback" if kap_error else "code"
+    if kap_error:
+        result["facts_payload"] = {**(result.get("facts_payload") or {}), "kap_error": kap_error}
+    return result
 
 
 def _follow_ups(req: ChatRequest, result: dict) -> list[str]:
@@ -418,6 +455,131 @@ def _oxford_answer(req: AskRequest, endpoint: str) -> SourceAnswer:
                         tools_used=result["tools_used"])
 
 
+# ---- /ask on the KAP engine --------------------------------------------------
+# source=scai already goes through KAP: it is a /chat turn (_run_chat → _answer).
+# source=oxford and source=combined go through their own KAP workflows when those
+# are configured, so every /ask question is a traced run in the KAP console too.
+
+def _kap_on(workflow_id: str) -> bool:
+    return bool(workflow_id) and kap_workflow.enabled() and kap_workflow.configured()
+
+
+def _kap_ask(req: AskRequest) -> bool:
+    """Whether KAP answers this request's Oxford side (its own workflow, or the combined one)."""
+    if req.source == "oxford":
+        return _kap_on(settings.KAP_OXFORD_WORKFLOW_ID)
+    if req.source == "combined":
+        return _kap_on(settings.KAP_COMBINED_WORKFLOW_ID) or _kap_on(settings.KAP_OXFORD_WORKFLOW_ID)
+    return False
+
+
+def _oxford_half(req: AskRequest, endpoint: str, progress=None) -> SourceAnswer:
+    """Oxford's answer: through its KAP workflow when there is one, else from Oxford directly."""
+    if _kap_on(settings.KAP_OXFORD_WORKFLOW_ID):
+        return _kap_oxford(req, endpoint, progress=progress)
+    return _oxford_answer(req, endpoint)
+
+
+def _oxford_source(run: dict, message_id: str, latency_ms: int) -> SourceAnswer:
+    """Oxford's part of a KAP run. verified stays False: Oxford's figures are not checked (see SourceAnswer)."""
+    return SourceAnswer(source="oxford", ok=True, answer=kap_workflow.render_answer(run), latency_ms=latency_ms,
+                        message_id=message_id, tools_used=kap_workflow.oxford_tools(run))
+
+
+def _log_oxford(req: AskRequest, part: SourceAnswer, endpoint: str, run_id: Optional[str]) -> None:
+    message_log.log(message_id=part.message_id, session_id=req.session_id, endpoint=endpoint,
+                     question=req.message, answer=part.answer,
+                     payload={"_verifier_rejected_numbers": "n/a - composed by Oxford Economics, not from our data"},
+                     language=_language_of(req.message), readable=False, latency_ms=part.latency_ms,
+                     engine_name="kap" if run_id else "oxford", kap_run_id=run_id)
+
+
+def _kap_oxford(req: AskRequest, endpoint: str, progress=None) -> SourceAnswer:
+    """source=oxford through KAP_OXFORD_WORKFLOW_ID. If KAP cannot answer: Oxford directly
+    (KAP_FALLBACK_TO_CODE and Oxford configured here), else the failure."""
+    started = time.perf_counter()
+    message_id = str(uuid.uuid4())
+    try:
+        run = kap_workflow.run_workflow(req.message, session_id=req.session_id, message_id=message_id,
+                                        history=conversations.recent_turns(req.session_id),
+                                        workflow_id=settings.KAP_OXFORD_WORKFLOW_ID, progress=progress)
+    except kap_workflow.KapUnavailable as exc:
+        if settings.KAP_FALLBACK_TO_CODE and oxford.available():
+            log.warning("KAP Oxford workflow could not answer; Oxford is asked directly: %s", exc)
+            return _oxford_answer(req, endpoint)
+        return SourceAnswer(source="oxford", ok=False, error=str(exc), latency_ms=int((time.perf_counter() - started) * 1000))
+    part = _oxford_source(run, message_id, int((time.perf_counter() - started) * 1000))
+    _log_oxford(req, part, endpoint, run.get("id"))
+    return part
+
+
+def _kap_combined(req: AskRequest, endpoint: str, progress=None, on_half=None) -> tuple[SourceAnswer, SourceAnswer, Optional[dict]]:
+    """source=combined as one run of KAP_COMBINED_WORKFLOW_ID: one trace for the question, its answer
+    split into SCEAI's half and Oxford's. on_half(name, SourceAnswer) hears each half when its branch
+    has answered. Returns (scai, oxford, SCEAI's result for the follow-ups).
+
+    Recorded as the code engine's combined answer is: SCEAI's half is the conversation's turn and a
+    logged message; Oxford's half is logged only, never written into the transcript."""
+    started = time.perf_counter()
+    scai_id, ox_id = str(uuid.uuid4()), str(uuid.uuid4())
+    language = _language_of(req.message)
+    state = conversations.get_state(req.session_id)
+    halves: dict = {}
+    scai_result: dict = {}
+
+    def ms() -> int:
+        return int((time.perf_counter() - started) * 1000)
+
+    def got(source: str, run: dict) -> None:
+        if source == "SCEAI":
+            scai_result.update(kap_workflow.result_of(kap_workflow.half_of(run, "SCEAI"), req.message, state, language))
+            halves["scai"] = SourceAnswer(source="scai", ok=True, latency_ms=ms(), **_chat_body(scai_result, scai_id))
+        else:
+            halves["oxford"] = _oxford_source(kap_workflow.half_of(run, source), ox_id, ms())
+        if on_half:
+            on_half("scai" if source == "SCEAI" else "oxford", halves["scai" if source == "SCEAI" else "oxford"])
+
+    try:
+        run = kap_workflow.run_combined(req.message, session_id=req.session_id, message_id=scai_id,
+                                        history=conversations.recent_turns(req.session_id), on_half=got, progress=progress)
+        run_id, error = run.get("id"), None
+    except kap_workflow.KapUnavailable as exc:
+        run_id, error = None, str(exc)
+        log.warning("KAP combined workflow could not answer: %s", exc)
+
+    if error and settings.KAP_FALLBACK_TO_CODE:
+        # The halves KAP did not deliver, answered as without the combined workflow.
+        if "scai" not in halves:
+            part, result = _scai_run(req, f"{endpoint}-scai", progress=progress)
+            halves["scai"] = part
+            scai_result.update(result or {})
+            if on_half:
+                on_half("scai", part)
+        if "oxford" not in halves:
+            can = oxford.available() or _kap_on(settings.KAP_OXFORD_WORKFLOW_ID)
+            halves["oxford"] = _oxford_half(req, f"{endpoint}-oxford") if can else SourceAnswer(source="oxford", ok=False, error=error)
+            if on_half:
+                on_half("oxford", halves["oxford"])
+
+    for name, missing in (("scai", "SCEAI"), ("oxford", "Oxford Economics")):
+        if name not in halves:
+            halves[name] = SourceAnswer(source=name, ok=False, latency_ms=ms(),
+                                        error=error or f"The workflow's answer has no {missing} part.")
+            if on_half:
+                on_half(name, halves[name])
+
+    # Only the halves this run produced: a fallback half recorded itself (_run_chat, _oxford_answer).
+    if halves["scai"].ok and halves["scai"].message_id == scai_id:
+        conversations.record(req.session_id, req.message, scai_result.get("answer_for_history") or scai_result["answer"],
+                              scai_result["session_state"], message_id=scai_id, slots=scai_result.get("turn_slots"), language=language)
+        message_log.log(message_id=scai_id, session_id=req.session_id, endpoint=f"{endpoint}-scai", question=req.message,
+                         answer=scai_result["answer"], payload=scai_result["facts_payload"], language=language,
+                         readable=False, latency_ms=halves["scai"].latency_ms, engine_name="kap", kap_run_id=run_id)
+    if halves["oxford"].ok and halves["oxford"].message_id == ox_id:
+        _log_oxford(req, halves["oxford"], f"{endpoint}-oxford", run_id)
+    return halves["scai"], halves["oxford"], (scai_result if halves["scai"].ok else None)
+
+
 def _combined_text(scai: SourceAnswer, ox: SourceAnswer) -> str:
     """The two answers under their own names.
 
@@ -499,12 +661,33 @@ def _ask_stream(req: AskRequest) -> StreamingResponse:
     # Each job returns (SourceAnswer, result-or-None). SCEAI's result is kept so
     # its follow-up suggestions can be worked out AFTER its answer is on screen.
     jobs = {}
-    if req.source in ("scai", "combined"):
+    kap_combined = req.source == "combined" and _kap_on(settings.KAP_COMBINED_WORKFLOW_ID)
+    if req.source in ("scai", "combined") and not kap_combined:
         jobs["scai"] = lambda: _scai_run(req, f"ask:{req.source}-scai-stream", progress=emit)
-    if req.source in ("oxford", "combined"):
-        jobs["oxford"] = lambda: (_oxford_answer(req, f"ask:{req.source}-oxford-stream"), None)
+    if req.source in ("oxford", "combined") and not kap_combined:
+        # Oxford's KAP stages are not forwarded beside SCEAI's: two pipelines in one progress display would interleave.
+        jobs["oxford"] = lambda: (_oxford_half(req, f"ask:{req.source}-oxford-stream",
+                                               progress=emit if req.source == "oxford" else None), None)
 
     parts: dict = {}
+
+    def combined_run() -> None:
+        """One KAP run for both halves; each half's event goes out when its branch has answered."""
+        def half(name: str, part: SourceAnswer) -> None:
+            parts[name] = part
+            events.put({"event": name, "data": part.model_dump()})
+        try:
+            _, _, result = _kap_combined(req, "ask:combined-stream", progress=emit, on_half=half)
+        except Exception as exc:  # noqa: BLE001 — the stream must end with an answer or an error
+            for name in ("scai", "oxford"):
+                if name not in parts:
+                    half(name, SourceAnswer(source=name, ok=False, error=str(exc)))
+            return
+        if result is not None and parts.get("scai") and parts["scai"].ok:
+            parts["scai"].follow_ups = _follow_ups(req, result)
+            if parts["scai"].follow_ups:
+                events.put({"event": "follow_ups", "data": {"source": "scai", "message_id": parts["scai"].message_id,
+                                                            "follow_ups": parts["scai"].follow_ups}})
 
     def run(name: str) -> None:
         result = None
@@ -522,6 +705,8 @@ def _ask_stream(req: AskRequest) -> StreamingResponse:
 
     def finish() -> None:
         workers = [threading.Thread(target=run, args=(n,), daemon=True) for n in jobs]
+        if kap_combined:
+            workers.append(threading.Thread(target=combined_run, daemon=True))
         for w in workers:
             w.start()
         for w in workers:
@@ -570,7 +755,7 @@ def ask_endpoint(req: AskRequest, request: Request):
     own, so running them in series would make the combined answer slower than
     the sum of what a user would have waited for either.
     """
-    if req.source in ("oxford", "combined") and not oxford.available():
+    if req.source in ("oxford", "combined") and not oxford.available() and not _kap_ask(req):
         # 503, not 500: the deployment is missing a key, which is a thing an
         # operator fixes — and the frontend needs to know to hide the option.
         raise HTTPException(status_code=503, detail={
@@ -581,14 +766,20 @@ def ask_endpoint(req: AskRequest, request: Request):
     if _wants_stream(request):
         return _ask_stream(req)
 
+    if req.source == "combined" and _kap_on(settings.KAP_COMBINED_WORKFLOW_ID):
+        scai, ox, result = _kap_combined(req, "ask:combined")
+        if result is not None:
+            scai.follow_ups = _follow_ups(req, result)
+        return _ask_response(req, scai, ox)
+
     if req.source == "scai":
         return _ask_response(req, _scai_answer(req, "ask:scai"), None)
     if req.source == "oxford":
-        return _ask_response(req, None, _oxford_answer(req, "ask:oxford"))
+        return _ask_response(req, None, _oxford_half(req, "ask:oxford"))
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         scai_future = pool.submit(_scai_answer, req, "ask:combined-scai")
-        oxford_future = pool.submit(_oxford_answer, req, "ask:combined-oxford")
+        oxford_future = pool.submit(_oxford_half, req, "ask:combined-oxford")
         return _ask_response(req, scai_future.result(), oxford_future.result())
 
 

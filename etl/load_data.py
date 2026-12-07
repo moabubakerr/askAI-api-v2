@@ -647,6 +647,10 @@ def main():
             " language TEXT, question TEXT, answer TEXT, answered BOOLEAN,"
             " answer_shape TEXT, indicator TEXT, period_label TEXT,"
             " verified BOOLEAN, readable BOOLEAN, latency_ms INTEGER)",
+            # Which engine answered, and the KAP workflow run when it was KAP
+            # (app/providers/kap_workflow.py).
+            "ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS engine TEXT",
+            "ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS kap_run_id TEXT",
             "CREATE INDEX IF NOT EXISTS idx_chat_messages_session"
             " ON chat_messages(session_id, asked_at)",
             "CREATE INDEX IF NOT EXISTS idx_chat_messages_asked"

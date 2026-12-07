@@ -1,0 +1,18 @@
+# Joins the api to KAP's network on the test stand, so it reaches the KAP
+# platform API as http://platform-api:8080 (the alias platform-api has there).
+#
+#   docker compose -f docker-compose.yml -f docker-compose.kap.yml up -d
+#
+# Kept apart from docker-compose.yml because the network exists only where KAP
+# runs: a deployment without KAP would fail to start if it were required.
+services:
+  api:
+    networks:
+      - internal
+      - runtimes
+      - kap
+
+networks:
+  kap:
+    external: true
+    name: ${KAP_NETWORK:-sceai-stand_default}

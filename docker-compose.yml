@@ -103,6 +103,24 @@ services:
       FOLLOW_UPS_ENABLED: ${FOLLOW_UPS_ENABLED:-true}
 
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+
+      # --- KAP engine (app/providers/kap_workflow.py). "code" (default): the
+      # pipeline in this repo answers. "kap": the KAP platform's workflows answer
+      # and every question is a traced run in the KAP console; if KAP cannot
+      # answer, the code engine does (KAP_FALLBACK_TO_CODE). The api must reach
+      # KAP_PLATFORM_URL: on the test stand that is KAP's network
+      # (docker-compose.kap.yml adds it).
+      ASKAI_ENGINE: ${ASKAI_ENGINE:-code}
+      KAP_PLATFORM_URL: ${KAP_PLATFORM_URL:-http://platform-api:8080}
+      KAP_PLATFORM_API_KEY: ${KAP_PLATFORM_API_KEY:-}
+      KAP_TENANT_ID: ${KAP_TENANT_ID:-}
+      KAP_WORKFLOW_ID: ${KAP_WORKFLOW_ID:-askai_ask_ai}
+      KAP_WORKFLOW_VERSION: ${KAP_WORKFLOW_VERSION:-}
+      KAP_OXFORD_WORKFLOW_ID: ${KAP_OXFORD_WORKFLOW_ID:-}
+      KAP_COMBINED_WORKFLOW_ID: ${KAP_COMBINED_WORKFLOW_ID:-}
+      KAP_CONSOLE_URL: ${KAP_CONSOLE_URL:-}
+      KAP_FALLBACK_TO_CODE: ${KAP_FALLBACK_TO_CODE:-true}
+      KAP_TIMEOUT_S: ${KAP_TIMEOUT_S:-90}
     ports:
       - "${API_PORT:-18000}:8000"
     networks:
