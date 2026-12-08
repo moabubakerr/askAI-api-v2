@@ -265,6 +265,11 @@ class KapWorkflowClient:
             body["version"] = settings.KAP_WORKFLOW_VERSION
         return self._call("POST", self.base, json=body)
 
+    def feedback(self, message_id: str, rating: int, comment: Optional[str]) -> dict:
+        """A user's rating of an answer, attached to the KAP workflow run that wrote it (found by message_id)."""
+        return self._call("POST", f"{self.base}/feedback",
+                          json={"message_id": message_id, "rating": rating, "comment": comment, "source": "askai"})
+
     def get(self, run_id: str, data: bool = False) -> dict:
         return self._call("GET", f"{self.base}/{run_id}", params={"include": "data"} if data else None)
 
@@ -365,6 +370,25 @@ def run_combined(question: str, *, session_id: str, message_id: str, history: Op
     try:
         return run_workflow(question, session_id=session_id, message_id=message_id, history=history,
                             workflow_id=settings.KAP_COMBINED_WORKFLOW_ID, progress=progress, on_update=update, client=client)
+    finally:
+        if own:
+            client.http.close()
+
+
+def send_feedback(message_id: str, rating: int, comment: Optional[str], client: Optional[KapWorkflowClient] = None) -> bool:
+    """Forward a rating to the KAP platform, so it shows on the workflow run that wrote the answer (console:
+    the run page and Run history). Best effort, after the rating is stored here: an answer from another engine
+    (no run for the message), a missing configuration or an unreachable platform is logged, never raised."""
+    if not configured():
+        return False
+    own = client is None
+    client = client or KapWorkflowClient()
+    try:
+        client.feedback(message_id, rating, comment)
+        return True
+    except KapUnavailable as exc:
+        log.info("feedback for message %s not linked to a KAP run: %s", message_id, exc)
+        return False
     finally:
         if own:
             client.http.close()

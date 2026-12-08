@@ -193,3 +193,20 @@ def test_an_oxford_fallback_does_not_hide_the_sceai_half():
     sceai, oxford = half_of(run, "SCEAI")["outcome"], half_of(run, "Oxford Economics")["outcome"]
     assert sceai["fallback"] is False and [p["step"] for p in sceai["parts"]] == ["v1"]
     assert oxford["fallback"] is True and [p["step"] for p in oxford["parts"]] == ["f4"]
+
+
+def test_feedback_is_forwarded_to_the_kap_run():
+    """A user's rating also goes to the platform, which attaches it to the run that wrote the answer."""
+    seen = []
+
+    def platform(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.path, json.loads(request.content)))
+        return httpx.Response(201 if seen[-1][2]["message_id"] == "m-1" else 404, json={"id": "f-1"} if seen[-1][2]["message_id"] == "m-1" else {"message": "No workflow run for this message."})
+
+    client = kw.KapWorkflowClient(client=httpx.Client(transport=httpx.MockTransport(platform), base_url="http://platform"))
+    assert kw.send_feedback("m-1", 2, "Wrong period.", client=client) is True
+    method, path, body = seen[0]
+    assert method == "POST" and path.endswith("/workflow-runs/feedback")
+    assert body == {"message_id": "m-1", "rating": 2, "comment": "Wrong period.", "source": "askai"}
+    # an answer from another engine has no run: logged, never raised
+    assert kw.send_feedback("m-2", 5, None, client=client) is False

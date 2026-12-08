@@ -16,7 +16,7 @@ import uuid
 
 from concurrent.futures import ThreadPoolExecutor
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from typing import Literal, Optional
@@ -837,7 +837,7 @@ class FeedbackResponse(BaseModel):
 
 
 @app.post("/feedback", response_model=FeedbackResponse, response_model_exclude_none=True)
-def feedback_endpoint(req: FeedbackRequest):
+def feedback_endpoint(req: FeedbackRequest, background: BackgroundTasks):
     try:
         rating, comment = feedback_store.validate(req.rating, req.comment)
     except feedback_store.FeedbackError as exc:
@@ -861,6 +861,9 @@ def feedback_endpoint(req: FeedbackRequest):
         session_id=req.session_id,
         question=turn.get("user"), answer=turn.get("assistant"),
     )
+    # also on the KAP workflow run that wrote the answer (console: run page, Run history); after the reply,
+    # best effort: the rating is already stored here
+    background.add_task(kap_workflow.send_feedback, req.message_id, rating, comment)
     return FeedbackResponse(ok=True, feedback_id=feedback_id)
 
 
