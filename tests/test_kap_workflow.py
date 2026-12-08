@@ -120,6 +120,8 @@ def test_follow_up_step_is_not_answer_text():
     r = kw.to_result(run, "Show me the inflation trend over 2025", {}, "en")
     assert r["answer"] == verifier["text"] and r["kap_follow_ups"] == []
     assert r["facts_payload"]["kap"]["answered_by"] == ["askai_composer_agent_"] and len(r["facts_payload"]["kap"]["parts"]) == 1
+    # every agent the run went through, for the frontend's KAP trace line
+    assert r["facts_payload"]["kap"]["agents"] == ["askai_data_agent", "askai_composer_agent"]
     follow["text"] = '```json\n{"follow_ups": ["Inflation in 2024", "Latest inflation rate"]}\n```'
     assert kw.to_result(run, "q", {}, "en")["kap_follow_ups"] == ["Inflation in 2024", "Latest inflation rate"]
     from app.api import main

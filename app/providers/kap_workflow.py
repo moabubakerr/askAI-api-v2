@@ -185,6 +185,10 @@ def result_of(run: dict, question: str, session_state: dict, language: Optional[
             "route": [t for r in (o.get("route") or []) for t in (r.get("to") or [])],
             # the agents of the answer text (a follow-up step is not one of them)
             "answered_by": list(dict.fromkeys(b for p in answer_parts(run) for b in p.get("by") or [])) or o.get("by") or [],
+            # every agent the run went through, in order (the data agent fetched the figures the
+            # composer wrote up): what the frontend's KAP trace line shows
+            "agents": list(dict.fromkeys(s.get("label") for s in run.get("steps") or []
+                                         if s.get("kind") == "agent" and s.get("status") == "done" and s.get("label"))),
             "checks": o.get("checks") or [],
             "verified": o.get("verified"),
             "parts": [{"source": part_title(p), "step": p.get("label"), "by": p.get("by") or []} for p in answer_parts(run)],

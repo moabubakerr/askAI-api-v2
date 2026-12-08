@@ -21,6 +21,7 @@ import json
 import logging
 from typing import Any, Optional
 
+from app.compute.formatting import decimals_from_format
 from app.providers import kap_chart
 from app.providers.kap_chart import Point, series_id
 
@@ -29,9 +30,14 @@ log = logging.getLogger(__name__)
 COUNTRY = "Qatar"  # SCEAI's indicators are Qatar's unless a breakdown says otherwise
 
 
-def _fig(x: Optional[float]) -> Optional[str]:
-    """A figure as the frontend expects it: a string (numbers arrive as strings from the code engine too)."""
-    return None if x is None else format(x, ".12g")
+DEFAULT_DECIMALS = 2  # what the composer writes when the catalogue has no format
+
+
+def _fig(x: Optional[float], decimals: int = DEFAULT_DECIMALS) -> Optional[str]:
+    """A figure as the frontend expects it: a string, rounded for display to the catalogue's decimal
+    places, as the code engine sends them (the frontend shows figures as they arrive). Display
+    rounding only: which value is highest or lowest is decided on the unrounded values."""
+    return None if x is None else f"{x:.{decimals}f}"
 
 
 def data_facts(steps: Optional[list]) -> Optional[dict]:
@@ -74,11 +80,13 @@ def sources(data: Optional[dict]) -> dict[str, str]:
     return out
 
 
-def _name_and_unit(group: str, points: list[Point], names: dict[str, str], from_facts: bool) -> tuple[str, str]:
+def _name_and_unit(group: str, points: list[Point], names: dict[str, str], from_facts: bool) -> tuple[str, str, int]:
+    """(name, unit, decimal places) of an indicator: SCEAI's catalogue row where there is one, else KAP's."""
     entry = (kap_chart.catalogue_entry(group) if not from_facts else None) or {}
     kap_name = next((n for i, n in sorted(names.items(), key=lambda kv: not kv[0].endswith(".overall")) if series_id(i) == group), None)
     unit = entry.get("unit_en") or next((p.unit for p in points if p.unit), "")
-    return str(entry.get("name_en") or kap_name or "Indicator").strip(), str(unit or "")
+    decimals = decimals_from_format(entry.get("format"), default=DEFAULT_DECIMALS)
+    return str(entry.get("name_en") or kap_name or "Indicator").strip(), str(unit or ""), decimals
 
 
 def _label(p: Point) -> str:
@@ -89,33 +97,33 @@ def _country(dim: str) -> str:
     return kap_chart._dim_name(dim) if dim else COUNTRY
 
 
-def _shape(points: list[Point], name: str, unit: str) -> dict:
-    """The facts of one indicator."""
+def _shape(points: list[Point], name: str, unit: str, dp: int) -> dict:
+    """The facts of one indicator, figures rounded to `dp` decimal places."""
     ps = sorted(points, key=lambda p: (p.period, p.dimension))
     periods = {p.period for p in ps}
     dims = {p.dimension for p in ps}
     if len(ps) == 1:
         p = ps[0]
-        return {"indicator": name, "unit": unit, "period_label": _label(p), "actual": _fig(p.value), "target": _fig(p.target)}
+        return {"indicator": name, "unit": unit, "period_label": _label(p), "actual": _fig(p.value, dp), "target": _fig(p.target, dp)}
     if len(dims) == 1 and len(periods) >= 2:
         first, last = ps[0], ps[-1]
         high = max(ps, key=lambda p: p.value)
         low = min(ps, key=lambda p: p.value)
         return {
             "indicator": name, "unit": unit,
-            "series": [{"period_label": _label(p), "actual": _fig(p.value)} for p in ps],
+            "series": [{"period_label": _label(p), "actual": _fig(p.value, dp)} for p in ps],
             "n_points": len(ps),
-            "first_period": _label(first), "first_value": _fig(first.value),
-            "last_period": _label(last), "last_value": _fig(last.value),
-            "highest_period": _label(high), "highest_value": _fig(high.value),
-            "lowest_period": _label(low), "lowest_value": _fig(low.value),
+            "first_period": _label(first), "first_value": _fig(first.value, dp),
+            "last_period": _label(last), "last_value": _fig(last.value, dp),
+            "highest_period": _label(high), "highest_value": _fig(high.value, dp),
+            "lowest_period": _label(low), "lowest_value": _fig(low.value, dp),
         }
     if len(periods) == 1 and len(dims) >= 2:
         rows = sorted(ps, key=lambda p: -p.value)
-        return {"indicator": name, "unit": unit, "rows": [{"country": _country(p.dimension), "period_label": _label(p), "actual": _fig(p.value)} for p in rows],
+        return {"indicator": name, "unit": unit, "rows": [{"country": _country(p.dimension), "period_label": _label(p), "actual": _fig(p.value, dp)} for p in rows],
                 "countries_with_no_data": []}
     return {"overview": [{"indicator": f"{name} ({_country(p.dimension)})" if p.dimension else name, "period_label": _label(p),
-                          "actual": _fig(p.value), "unit": unit} for p in ps]}
+                          "actual": _fig(p.value, dp), "unit": unit} for p in ps]}
 
 
 def facts_for(run: dict) -> tuple[dict, list[dict]]:
@@ -142,14 +150,14 @@ def facts_for(run: dict) -> tuple[dict, list[dict]]:
         else:
             rows = []
             for g, ps in groups.items():
-                name, unit = found[g]
-                rows += [{"indicator": name, "period_label": _label(p), "actual": _fig(p.value), "unit": unit}
+                name, unit, dp = found[g]
+                rows += [{"indicator": name, "period_label": _label(p), "actual": _fig(p.value, dp), "unit": unit}
                          for p in sorted(ps, key=lambda p: (p.period, p.dimension))]
             facts = {"overview": rows}
         src = sources(data)
         agent_src = {str(i.get("name") or ""): str(i.get("source") or "") for i in agent.get("indicators") or [] if isinstance(i, dict)}
         for g, ps in groups.items():
-            name, _ = found[g]
+            name = found[g][0]
             ps = sorted(ps, key=lambda p: p.period)
             first, last = _label(ps[0]), _label(ps[-1])
             dims = sorted({p.dimension for p in ps})

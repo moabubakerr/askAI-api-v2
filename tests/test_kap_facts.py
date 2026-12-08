@@ -39,9 +39,10 @@ def test_trend_from_value_calls():
     tools = [FIND] + [value(f"2025-{m:02d}-01", v) for m, v in enumerate(MONTHS, 1)]
     facts, cites = kap_facts.facts_for(run(tools))
     assert facts["indicator"] == "Inflation Rate" and facts["unit"] == "%" and facts["n_points"] == 12
-    assert facts["series"][0] == {"period_label": "Jan 2025", "actual": "-1.14995"}
-    assert (facts["first_period"], facts["last_period"], facts["last_value"]) == ("Jan 2025", "Dec 2025", "1.95029")
-    assert (facts["highest_period"], facts["lowest_period"], facts["lowest_value"]) == ("Dec 2025", "Jan 2025", "-1.14995")
+    # rounded to the catalogue's format ("0.00"), as the code engine sends figures
+    assert facts["series"][0] == {"period_label": "Jan 2025", "actual": "-1.15"}
+    assert (facts["first_period"], facts["last_period"], facts["last_value"]) == ("Jan 2025", "Dec 2025", "1.95")
+    assert (facts["highest_period"], facts["lowest_period"], facts["lowest_value"]) == ("Dec 2025", "Jan 2025", "-1.15")
     assert cites == [{"indicator": "Inflation Rate", "data_source": "Haver Analytics", "table": "kap", "record_id": "r1:cms.e4293295fb4346b07ac508dec461c23d.m",
                       "period_label": "Jan 2025 – Dec 2025", "country": "Qatar"}]
     # the chart now finds the catalogue row through the external id
@@ -49,9 +50,17 @@ def test_trend_from_value_calls():
     assert spec["title"] == "Inflation Rate" and len(spec["data"]) == 12
 
 
+def test_rounding_follows_the_catalogue(monkeypatch):
+    monkeypatch.setattr(kap_chart, "catalogue_entry", lambda ind: {"name_en": "Inflation Rate", "unit_en": "%", "format": "0.0"})
+    tools = [FIND] + [value(f"2025-{m:02d}-01", v) for m, v in ((1, 1.14995), (2, 1.15004))]
+    facts, _ = kap_facts.facts_for(run(tools))
+    assert [r["actual"] for r in facts["series"]] == ["1.1", "1.2"]
+    assert facts["highest_period"] == "Feb 2025"  # decided on the unrounded values
+
+
 def test_latest_value_with_target():
     facts, cites = kap_facts.facts_for(run([FIND, value("2026-04-01", 2.62, "3")]))
-    assert facts == {"indicator": "Inflation Rate", "unit": "%", "period_label": "Apr 2026", "actual": "2.62", "target": "3"}
+    assert facts == {"indicator": "Inflation Rate", "unit": "%", "period_label": "Apr 2026", "actual": "2.62", "target": "3.00"}
     assert cites[0]["period_label"] == "Apr 2026"
 
 
@@ -72,7 +81,8 @@ def test_several_indicators_and_not_found():
     gdp["output"] = {"value": "5.1", "unit": "%"}
     agent = {"kind": "agent", "status": "done", "output": '{"indicators": [], "not_found": "No target for GDP."}'}
     facts, cites = kap_facts.facts_for(run([FIND, value("2025-03-01", 0.13104), gdp], steps=[agent]))
-    assert [(r["indicator"], r["period_label"], r["actual"]) for r in facts["overview"]] == [("Inflation Rate", "Mar 2025", "0.13104"), ("Indicator", "2025", "5.1")]
+    # no catalogue row for the second: 2 decimals, as the composer writes them
+    assert [(r["indicator"], r["period_label"], r["actual"]) for r in facts["overview"]] == [("Inflation Rate", "Mar 2025", "0.13"), ("Indicator", "2025", "5.10")]
     assert facts["note"] == "No target for GDP." and len(cites) == 2
 
 
