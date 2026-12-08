@@ -247,9 +247,10 @@ def read_facts(steps: Optional[list]) -> tuple[list[Point], dict[str, str]]:
     by its instructions. Read when the trace has no tool results (a trace that could not be linked), and for
     trends: the data agent then names the series only, and the platform's "Indicator series" step (kind
     "tool") hands on the same facts with every value of the range."""
-    points: list[Point] = []
-    names: dict[str, str] = {}
+    found: tuple[list[Point], dict[str, str]] = ([], {})
     for s in steps or []:
+        points: list[Point] = []
+        names: dict[str, str] = {}
         if s.get("kind") not in ("agent", "aggregate", "tool") or s.get("status") != "done":
             continue
         out = _obj((s.get("output") or "").strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip())
@@ -266,8 +267,23 @@ def read_facts(steps: Optional[list]) -> tuple[list[Point], dict[str, str]]:
             for v, p in rows:
                 points.append(Point(key, p, freq, str(v.get("dimension") or ""), _num(v.get("value")), str(ind.get("unit") or "")))
         if points:
-            break  # the first data step's facts
+            found = (points, names)  # the last step with figures: the series step's full range over the agent's own
+    points, names = found
     return list({(p.indicator_id, p.period, p.dimension): p for p in points}.values()), names
+
+
+def series_filled(steps: Optional[list]) -> bool:
+    """Whether the platform's "Indicator series" step (kind "tool") filled in a series: then its facts hold
+    the whole range and take precedence over the data agent's own tool results, which hold only the one or
+    two periods it fetched itself (8 Dec 2026: "the highest Real GDP since 2019" showed 2019 as the answer)."""
+    for s in steps or []:
+        if s.get("kind") != "tool" or s.get("status") != "done":
+            continue
+        out = _obj((s.get("output") or "").strip())
+        for ind in (out.get("indicators") if isinstance(out, dict) else None) or []:
+            if isinstance(ind, dict) and ind.get("series") and ind.get("values"):
+                return True
+    return False
 
 
 def chart_for(run: dict, question: str) -> Optional[dict]:
@@ -277,7 +293,7 @@ def chart_for(run: dict, question: str) -> Optional[dict]:
     if o.get("fallback") or o.get("verified") is False:
         return None
     points, names = read_tools(o.get("data"))
-    from_facts = not shape(points)[0]
+    from_facts = series_filled(run.get("steps")) or not shape(points)[0]
     if from_facts:
         points, names = read_facts(run.get("steps"))
     ctype, facts, ind = shape(points)

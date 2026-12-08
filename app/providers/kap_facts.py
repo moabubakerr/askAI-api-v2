@@ -137,7 +137,7 @@ def facts_for(run: dict) -> tuple[dict, list[dict]]:
     data = o.get("data")
     agent = data_facts(run.get("steps")) or {}
     points, names = kap_chart.read_tools(data)
-    from_facts = not points
+    from_facts = kap_chart.series_filled(run.get("steps")) or not points
     if from_facts:
         points, names = kap_chart.read_facts(run.get("steps"))
     facts: dict[str, Any] = {}

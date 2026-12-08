@@ -112,3 +112,25 @@ def test_trend_from_the_indicator_series_step():
     assert facts["n_points"] == 3 and (facts["first_period"], facts["last_period"]) == ("2023", "2025")
     assert facts["last_value"] == "736.64" and cites[0]["data_source"] == "NPC"
     assert kap_chart.read_facts([agent, step])[0] and not kap_chart.read_facts([agent])[0]
+
+
+def test_series_step_wins_over_the_agents_own_points():
+    """8 Dec 2026: "What was the highest Real GDP since 2019?" showed one card, 2019 = 671.9, because the
+    agent's own value call for 2019 was read before the series step's 2019-2025 range."""
+    gdp_uid = "100e9252-65c8-4271-9ec4-6efad34f38e3"
+    own = {"tool": "get_indicator_value", "input": {"indicator_id": gdp_uid, "frequency": "A", "period_start": "2019-01-01"},
+           "output": {"value": "671.932132", "unit": "QAR"}}
+    series = {"external_id": "cms.fc6dccb5e10148bd6a3008dea2389ab1.a.overall", "from": "2019"}
+    agent = {"node_id": "a3", "kind": "agent", "label": "askai_data_agent", "status": "done",
+             "output": json.dumps({"indicators": [{"name": "Real GDP", "unit": "QAR", "values": [{"period": "2019-01-01", "value": "671.932132"}],
+                                                   "result": {"kind": "trend", "value": None}, "series": series}]})}
+    years = ((2019, "671.932132"), (2020, "648.027447"), (2021, "658.569862"), (2022, "686.131074"), (2023, "696.697"), (2024, "715.866"), (2025, "736.638"))
+    step = {"node_id": "s1", "kind": "tool", "label": "Indicator series", "status": "done",
+            "output": json.dumps({"indicators": [{"name": "Real GDP", "unit": "QAR", "series": series, "source": "NPC",
+                                                  "values": [{"period": f"{y}-01-01", "value": v} for y, v in years]}]})}
+    facts, _ = kap_facts.facts_for(run([own], steps=[agent, step]))
+    assert facts["n_points"] == 7 and (facts["highest_period"], facts["highest_value"]) == ("2025", "736.64")
+    assert (facts["lowest_period"], facts["lowest_value"]) == ("2020", "648.03")
+    # a series step that only passed the facts on (no "series" asked) leaves the tool results in charge
+    plain = {**step, "output": agent["output"].replace(', "series": ' + json.dumps(series), "")}
+    assert not kap_chart.series_filled([agent, plain]) and kap_chart.series_filled([agent, step])
