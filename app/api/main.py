@@ -541,6 +541,7 @@ def _kap_combined(req: AskRequest, endpoint: str, progress=None, on_half=None) -
         if on_half:
             on_half("scai" if source == "SCEAI" else "oxford", halves["scai" if source == "SCEAI" else "oxford"])
 
+    run: dict = {}
     try:
         run = kap_workflow.run_combined(req.message, session_id=req.session_id, message_id=scai_id,
                                         history=conversations.recent_turns(req.session_id), on_half=got, progress=progress)
@@ -565,8 +566,10 @@ def _kap_combined(req: AskRequest, endpoint: str, progress=None, on_half=None) -
 
     for name, missing in (("scai", "SCEAI"), ("oxford", "Oxford Economics")):
         if name not in halves:
-            halves[name] = SourceAnswer(source=name, ok=False, latency_ms=ms(),
-                                        error=error or f"The workflow's answer has no {missing} part.")
+            skipped = name == "oxford" and not error and any(s.get("label") == "askai_oxford_agent" and s.get("status") == "skipped" for s in (run or {}).get("steps") or [])
+            halves[name] = SourceAnswer(source=name, ok=False, latency_ms=ms(), error=(
+                "Oxford Economics answers questions about the economy, not greetings." if skipped else None) or
+                                        error or f"The workflow's answer has no {missing} part.")
             if on_half:
                 on_half(name, halves[name])
 
