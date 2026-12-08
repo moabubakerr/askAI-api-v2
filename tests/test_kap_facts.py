@@ -134,3 +134,14 @@ def test_series_step_wins_over_the_agents_own_points():
     # a series step that only passed the facts on (no "series" asked) leaves the tool results in charge
     plain = {**step, "output": agent["output"].replace(', "series": ' + json.dumps(series), "")}
     assert not kap_chart.series_filled([agent, plain]) and kap_chart.series_filled([agent, step])
+
+
+def test_definition_answer_shows_no_value_card():
+    """8 Dec 2026: "What does inflation mean?" repeated the latest value (0.54 %) as a card under the sentence."""
+    agent = {"node_id": "a3", "kind": "agent", "label": "askai_data_agent", "status": "done",
+             "output": json.dumps({"indicators": [{"name": "Inflation", "unit": "%", "values": [{"period": "2025-01-01", "value": "0.54"}],
+                                                   "result": {"kind": "definition", "value": None}}]})}
+    facts, cites = kap_facts.facts_for(run([FIND, value("2025-01-01", 0.54)], steps=[agent]))
+    assert facts == {} and len(cites) == 1  # the source is still listed
+    latest = {**agent, "output": agent["output"].replace('"definition"', '"latest"')}
+    assert kap_facts.facts_for(run([FIND, value("2025-01-01", 0.54)], steps=[latest]))[0]  # other answers keep their card

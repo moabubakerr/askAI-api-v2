@@ -174,4 +174,12 @@ def facts_for(run: dict) -> tuple[dict, list[dict]]:
             })
     if agent.get("not_found"):
         facts["note"] = str(agent["not_found"])
+    if is_definition(agent):
+        return {}, citations  # the answer explains the indicator and already gives its latest value: no card
     return facts, citations
+
+
+def is_definition(agent: dict) -> bool:
+    """Whether the data step answered "what does X mean" (every indicator's result kind is "definition")."""
+    inds = [i for i in agent.get("indicators") or [] if isinstance(i, dict)]
+    return bool(inds) and all(isinstance(i.get("result"), dict) and i["result"].get("kind") == "definition" for i in inds)
