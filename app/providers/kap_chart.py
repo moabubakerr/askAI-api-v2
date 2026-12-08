@@ -35,6 +35,7 @@ from typing import Any, Optional
 
 from app.compute.chart_builder import build_chart_spec
 from app.compute.chart_request import wants_chart
+from app.compute.formatting import display_unit
 
 log = logging.getLogger(__name__)
 
@@ -259,7 +260,11 @@ def read_facts(steps: Optional[list]) -> tuple[list[Point], dict[str, str]]:
         for k, ind in enumerate(out["indicators"]):
             if not isinstance(ind, dict):
                 continue
-            key = f"facts.{k}.{ind.get('name') or 'indicator'}"
+            # the KAP id when the facts carry it (the data agent copies find_indicator's external_id), so the
+            # catalogue (name, unit with its scale, decimals) applies; else a key of its own
+            series = ind.get("series") if isinstance(ind.get("series"), dict) else {}
+            ext = str(ind.get("external_id") or series.get("external_id") or "")
+            key = ext if _ID.match(ext) else f"facts.{k}.{ind.get('name') or 'indicator'}"
             rows = [(v, _iso(v.get("period"))) for v in ind.get("values") or [] if isinstance(v, dict)]
             rows = [(v, p) for v, p in rows if p and _num(v.get("value")) is not None]
             freq = _freq_of([p for _, p in rows]) if rows else "a"
@@ -299,11 +304,11 @@ def chart_for(run: dict, question: str) -> Optional[dict]:
     ctype, facts, ind = shape(points)
     if not ctype or not wants_chart(question, ctype):
         return None
-    entry = (catalogue_entry(ind) if not from_facts else None) or {}
-    unit = entry.get("unit_en") or next((p.unit for p in points if series_id(p.indicator_id) == ind and p.unit), "")
+    entry = catalogue_entry(ind) or {}  # facts keyed by a KAP id find their catalogue row too
+    unit = display_unit(entry.get("unit_en"), entry.get("format")) if entry else next((p.unit for p in points if series_id(p.indicator_id) == ind and p.unit), "")
     kap_name = next((n for i, n in sorted(names.items(), key=lambda kv: not kv[0].endswith(".overall")) if series_id(i) == ind), None)
     name = entry.get("name_en") or kap_name or "Indicator"
-    # facts carry no catalogue id: 2 decimals, as the composer writes them
+    # no catalogue row: 2 decimals, as the composer writes them
     spec = build_chart_spec(ctype, facts, name.strip(), unit, entry.get("format") or ("0.00" if from_facts else None))
     if spec:
         spec["source"] = "kap"

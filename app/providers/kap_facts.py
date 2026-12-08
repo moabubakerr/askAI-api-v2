@@ -21,7 +21,7 @@ import json
 import logging
 from typing import Any, Optional
 
-from app.compute.formatting import decimals_from_format
+from app.compute.formatting import decimals_from_format, display_unit
 from app.providers import kap_chart
 from app.providers.kap_chart import Point, series_id
 
@@ -84,10 +84,12 @@ def sources(data: Optional[dict]) -> dict[str, str]:
 
 
 def _name_and_unit(group: str, points: list[Point], names: dict[str, str], from_facts: bool) -> tuple[str, str, int]:
-    """(name, unit, decimal places) of an indicator: SCEAI's catalogue row where there is one, else KAP's."""
-    entry = (kap_chart.catalogue_entry(group) if not from_facts else None) or {}
+    """(name, unit, decimal places) of an indicator: SCEAI's catalogue row where there is one, else KAP's.
+    The unit carries the catalogue's scale ("QAR" + format "bn0.0" → "Bn QAR"): the bare unit_en showed
+    736.64 QAR for a figure in billions. Facts keyed by a KAP id find their catalogue row too."""
+    entry = kap_chart.catalogue_entry(group) or {}
     kap_name = next((n for i, n in sorted(names.items(), key=lambda kv: not kv[0].endswith(".overall")) if series_id(i) == group), None)
-    unit = entry.get("unit_en") or next((p.unit for p in points if p.unit), "")
+    unit = display_unit(entry.get("unit_en"), entry.get("format")) if entry else next((p.unit for p in points if p.unit), "")
     decimals = decimals_from_format(entry.get("format"), default=DEFAULT_DECIMALS)
     return str(entry.get("name_en") or kap_name or "Indicator").strip(), str(unit or ""), decimals
 

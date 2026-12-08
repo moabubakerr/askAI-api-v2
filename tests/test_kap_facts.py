@@ -145,3 +145,17 @@ def test_definition_answer_shows_no_value_card():
     assert facts == {} and len(cites) == 1  # the source is still listed
     latest = {**agent, "output": agent["output"].replace('"definition"', '"latest"')}
     assert kap_facts.facts_for(run([FIND, value("2025-01-01", 0.54)], steps=[latest]))[0]  # other answers keep their card
+
+
+def test_series_facts_use_the_catalogue_unit_with_its_scale(monkeypatch):
+    """8 Dec 2026: "736.64 QAR" for Real GDP in billions: the card used the bare unit_en, and series facts
+    skipped the catalogue. Facts carrying the external id now find their row; the unit carries the scale."""
+    gdp = "cms.fc6dccb5e10148bd6a3008dea2389ab1.a.overall"
+    monkeypatch.setattr(kap_chart, "catalogue_entry",
+                        lambda ind: {"name_en": "Real GDP", "unit_en": "QAR", "format": "bn0.00"} if kap_chart.series_id(ind) == kap_chart.series_id(gdp) else None)
+    series = {"external_id": gdp, "last_years": 2}
+    step = {"node_id": "s1", "kind": "tool", "label": "Indicator series", "status": "done",
+            "output": json.dumps({"indicators": [{"name": "Real GDP", "unit": "QAR", "external_id": gdp, "series": series,
+                                                  "values": [{"period": "2024-01-01", "value": "715.866"}, {"period": "2025-01-01", "value": "736.638"}]}]})}
+    facts, _ = kap_facts.facts_for(run([], steps=[step]))
+    assert facts["unit"] == "Bn QAR" and facts["last_value"] == "736.64"
