@@ -180,3 +180,16 @@ def test_switch_and_helpers(monkeypatch):
     platform = Platform([run_doc("queued", []), run_doc("succeeded", ALL_DONE, OUTCOME, answer="x")])
     kw.answer("q", session_id="s", message_id="m", history=[], session_state={}, client=client_for(platform))
     assert json.loads(platform.requests[0].content)["version"] == "v3"
+
+
+def test_an_oxford_fallback_does_not_hide_the_sceai_half():
+    """Oxford's MCP server was down (8 Dec 2026): the combined workflow now answers "Oxford unavailable" from a
+    fallback step. That fallback belongs to the Oxford half; SCEAI's facts and chart stay."""
+    from app.providers.kap_workflow import half_of
+    run = {"id": "r1", "status": "succeeded", "outcome": {"fallback": True, "verified": True, "parts": [
+        {"step": "v1", "label": "SCEAI", "kind": "review", "by": ["askai_composer_agent"], "text": "Real GDP was 736.64 Bn QAR in 2025."},
+        {"step": "f4", "label": "Oxford unavailable", "kind": "fallback", "by": ["Oxford unavailable"], "text": "Oxford Economics' data could not be reached just now."},
+    ]}}
+    sceai, oxford = half_of(run, "SCEAI")["outcome"], half_of(run, "Oxford Economics")["outcome"]
+    assert sceai["fallback"] is False and [p["step"] for p in sceai["parts"]] == ["v1"]
+    assert oxford["fallback"] is True and [p["step"] for p in oxford["parts"]] == ["f4"]

@@ -148,7 +148,9 @@ def half_of(run: dict, source: str) -> dict:
     o = run.get("outcome") or {}
     parts = parts_by_source(run).get(source, [])
     by = list(dict.fromkeys(b for p in parts for b in p.get("by") or []))  # this half's agents, not the whole run's
-    return {**run, "outcome": {**o, "parts": parts, "by": by}}
+    # this half's fallback, not the whole run's: "Oxford unavailable" must not hide SCEAI's facts and chart
+    fallback = any(p.get("kind") == "fallback" for p in parts) if parts else bool(o.get("fallback"))
+    return {**run, "outcome": {**o, "parts": parts, "by": by, "fallback": fallback}}
 
 
 def oxford_tools(run: dict) -> list[str]:
