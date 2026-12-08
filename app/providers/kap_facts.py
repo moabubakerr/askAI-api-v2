@@ -41,9 +41,12 @@ def _fig(x: Optional[float], decimals: int = DEFAULT_DECIMALS) -> Optional[str]:
 
 
 def data_facts(steps: Optional[list]) -> Optional[dict]:
-    """The data agent's reply ({"indicators": [...], "not_found": ...}), parsed; None when no step has one."""
+    """The data facts ({"indicators": [...], "not_found": ...}), parsed; None when no step has them.
+    The last step that has them wins: the platform's "Indicator series" step (kind "tool") hands on the
+    data agent's facts with a trend's values, sources and not_found filled in."""
+    found = None
     for s in steps or []:
-        if s.get("kind") not in ("agent", "aggregate") or s.get("status") != "done":
+        if s.get("kind") not in ("agent", "aggregate", "tool") or s.get("status") != "done":
             continue
         text = (s.get("output") or "").strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
         try:
@@ -51,8 +54,8 @@ def data_facts(steps: Optional[list]) -> Optional[dict]:
         except ValueError:
             continue
         if isinstance(out, dict) and isinstance(out.get("indicators"), list):
-            return out
-    return None
+            found = out
+    return found
 
 
 def sources(data: Optional[dict]) -> dict[str, str]:

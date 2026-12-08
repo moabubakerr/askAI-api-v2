@@ -3,6 +3,8 @@
 The tool shapes are the ones captured on the test stand on 7 Dec 2026 (run 7cd363cc): find_indicator
 returns KAP's UUID as indicator_id and the cms.… id as external_id, and the value tools take the UUID.
 """
+import json
+
 import pytest
 
 from app.providers import kap_chart, kap_facts
@@ -93,3 +95,20 @@ def test_nothing_to_show():
                    "output": {"available": False, "limitation": "The source has no value"}}
     agent = {"kind": "agent", "status": "done", "output": '{"indicators": [{"name": "Inflation", "values": []}], "not_found": "No value for 2025."}'}
     assert kap_facts.facts_for(run([FIND, unavailable], steps=[agent])) == ({"note": "No value for 2025."}, [])
+
+
+def test_trend_from_the_indicator_series_step():
+    """Trends: the data agent names the series only; the platform's "Indicator series" step (kind tool)
+    hands on the same facts with every value of the range, read from KAP's observations."""
+    series = {"external_id": "cms.fc6dccb5e10148bd6a3008dea2389ab1.a.overall", "last_years": 3}
+    agent = {"node_id": "a3", "kind": "agent", "label": "askai_data_agent", "status": "done",
+             "output": '{"indicators": [{"name": "Real GDP", "unit": "QAR", "values": [], "result": {"kind": "trend", "value": null}, "series": '
+                       + json.dumps(series) + '}], "not_found": null}'}
+    values = [{"period": f"{y}-01-01", "period_type": "year", "value": v, "flag": None} for y, v in ((2023, "696.697"), (2024, "715.866"), (2025, "736.638"))]
+    step = {"node_id": "s1", "kind": "tool", "label": "Indicator series", "status": "done",
+            "output": json.dumps({"indicators": [{"name": "Real GDP", "unit": "QAR", "values": values, "result": {"kind": "trend", "value": None},
+                                                  "series": series, "source": "NPC"}], "not_found": None})}
+    facts, cites = kap_facts.facts_for(run([], steps=[agent, step]))
+    assert facts["n_points"] == 3 and (facts["first_period"], facts["last_period"]) == ("2023", "2025")
+    assert facts["last_value"] == "736.64" and cites[0]["data_source"] == "NPC"
+    assert kap_chart.read_facts([agent, step])[0] and not kap_chart.read_facts([agent])[0]

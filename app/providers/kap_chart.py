@@ -244,11 +244,13 @@ def _freq_of(periods: list[str]) -> str:
 def read_facts(steps: Optional[list]) -> tuple[list[Point], dict[str, str]]:
     """The data step's own facts: the JSON object the data agent replies with
     ({"indicators": [{"name", "unit", "values": [{"period", "value"}]}]}), copied from its tool results
-    by its instructions. Read when the trace has no tool results (a trace that could not be linked)."""
+    by its instructions. Read when the trace has no tool results (a trace that could not be linked), and for
+    trends: the data agent then names the series only, and the platform's "Indicator series" step (kind
+    "tool") hands on the same facts with every value of the range."""
     points: list[Point] = []
     names: dict[str, str] = {}
     for s in steps or []:
-        if s.get("kind") not in ("agent", "aggregate") or s.get("status") != "done":
+        if s.get("kind") not in ("agent", "aggregate", "tool") or s.get("status") != "done":
             continue
         out = _obj((s.get("output") or "").strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip())
         if not isinstance(out, dict) or not isinstance(out.get("indicators"), list):
