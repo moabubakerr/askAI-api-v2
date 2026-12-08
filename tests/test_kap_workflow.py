@@ -83,7 +83,7 @@ def test_answer_from_a_run():
     assert result["answer"] == "Inflation in April 2026 was 2.62%." and result["session_state"] == {"turn_index": 3} and result["readable"] is False
     kap = result["facts_payload"]["kap"]
     assert result["facts_payload"]["ok"] is True and "_verifier_rejected_numbers" not in result["facts_payload"]
-    assert kap["run_id"] == "run-1" and kap["trace_url"] == "https://console/p/askai/workflows/askai_combined/runs/run-1"
+    assert kap["run_id"] == "run-1" and kap["trace_url"] == "https://console/p/askai/workflows/askai_combined?run=run-1&v=v2"  # Run history, opened on this run
     assert kap["route"] == ["askai_data_agent"] and kap["verified"] is True and kap["parts"] == [{"source": "SCEAI", "step": "Numeric verifier", "by": ["askai_composer_agent"]}]
     # each step announced once, as the pipeline's stage names
     assert stages == [("understanding", None), ("routed", "Router"), ("retrieving", "askai_data_agent"), ("composing", "askai_composer_agent"), ("verifying", "Numeric verifier")]

@@ -30,6 +30,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from urllib.parse import quote
 from typing import Any, Callable, Optional
 
 import httpx
@@ -91,7 +92,9 @@ def trace_url(run: dict) -> Optional[str]:
     base = (settings.KAP_CONSOLE_URL or "").rstrip("/")
     if not base or not run.get("id"):
         return None
-    return f"{base}/workflows/{run.get('workflow_id') or settings.KAP_WORKFLOW_ID}/runs/{run['id']}"
+    # the workflow's Run history (designer) opened on this run, its question selected — not the bare run page
+    wf = quote(str(run.get("workflow_id") or settings.KAP_WORKFLOW_ID), safe="")
+    return f"{base}/workflows/{wf}?run={quote(str(run['id']), safe='')}" + (f"&v={quote(str(run['version']), safe='')}" if run.get("version") else "")
 
 
 # --------------------------------------------------------------------- the answer
