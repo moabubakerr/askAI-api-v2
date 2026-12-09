@@ -567,7 +567,9 @@ def _kap_combined(req: AskRequest, endpoint: str, progress=None, on_half=None) -
 
     for name, missing in (("scai", "SCEAI"), ("oxford", "Oxford Economics")):
         if name not in halves:
-            skipped = name == "oxford" and not error and any(s.get("label") == "askai_oxford_agent" and s.get("status") == "skipped" for s in (run or {}).get("steps") or [])
+            # the Oxford agent step ("Oxford Economics Connector"; askai_oxford_agent before 9 Dec 2026) skipped: a greeting
+            skipped = name == "oxford" and not error and any(s.get("kind") == "agent" and "oxford" in (s.get("label") or "").lower() and s.get("status") == "skipped"
+                                                            for s in (run or {}).get("steps") or [])
             halves[name] = SourceAnswer(source=name, ok=False, latency_ms=ms(), error=(
                 "Oxford Economics answers questions about the economy, not greetings." if skipped else None) or
                                         error or f"The workflow's answer has no {missing} part.")
