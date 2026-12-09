@@ -282,13 +282,14 @@ def chat_endpoint(req: ChatRequest, request: Request):
     outage as success. Those callers send no Accept header and keep their status
     codes. A browser with a person waiting sends one and gets the progress.
 
-    STAGES, not tokens, and that is not a limitation waiting to be lifted. The
-    composed text is verified against the facts payload only once it is
-    complete, and a draft quoting a number the payload does not contain is
-    discarded in favour of a template. Streaming the draft as it was written
-    would put figures on screen that the verifier then withdraws — and a
-    retracted number is worse than a slow one in a product whose whole design is
-    that it never states a figure it cannot source.
+    The answer text itself arrives as `delta` events between `composing` and
+    `verifying`. The code engine releases it line by line, each line gated on
+    its figures (app/compute/streaming.py). The KAP engine relays the composer's
+    words as the platform publishes them (app/providers/kap_workflow.py,
+    KAP_STREAM); its numeric check runs on the whole text afterwards, so a
+    draft it rejects is withdrawn with a `replace` event and the corrected text
+    follows, in further deltas and in `answer`. The `answer` event is always
+    the final text: a client that ignores deltas is still right.
     """
     if not _wants_stream(request):
         result, message_id, _ = _run_chat(req)

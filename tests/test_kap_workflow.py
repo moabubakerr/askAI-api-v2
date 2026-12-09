@@ -210,3 +210,68 @@ def test_feedback_is_forwarded_to_the_kap_run():
     assert body == {"message_id": "m-1", "rating": 2, "comment": "Wrong period.", "source": "askai"}
     # an answer from another engine has no run: logged, never raised
     assert kw.send_feedback("m-2", 5, None, client=client) is False
+
+
+def test_the_composers_words_are_relayed_while_it_writes():
+    """The platform publishes the composer's words (GET …/events); they reach the frontend as the same
+    `delta` and `replace` events the code engine sends. The follow-up step's text is not answer text."""
+    sse = "\n\n".join([
+        'event: run\ndata: {"status": "running"}',
+        'event: step\ndata: {"step": "c", "label": "askai_composer_agent", "status": "running"}',
+        'event: delta\ndata: {"step": "c", "label": "askai_composer_agent", "text": "Inflation rose 0.5% "}',
+        'event: replace\ndata: {"step": "c", "label": "askai_composer_agent"}',
+        'event: delta\ndata: {"step": "c", "label": "askai_composer_agent", "text": "Inflation in April "}',
+        'event: delta\ndata: {"step": "f", "label": "askai_followup_agent", "text": "{\\"follow_ups\\": []}"}',
+        'event: delta\ndata: {"step": "c", "label": "askai_composer_agent", "text": "2026 was 2.62%."}',
+        'event: end\ndata: {"status": "succeeded"}',
+    ]) + "\n\n"
+    docs = [run_doc("queued", []), run_doc("running", ROUTER_DONE), run_doc("succeeded", ALL_DONE, OUTCOME, answer="Inflation in April 2026 was 2.62%.")]
+    seen = []
+
+    def platform(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path.endswith("/events"):
+            return httpx.Response(200, text=sse, headers={"content-type": "text/event-stream"})
+        if request.method == "POST":
+            return httpx.Response(201, json=docs.pop(0))
+        return httpx.Response(200, json=docs.pop(0) if len(docs) > 1 else docs[0])
+
+    events = []
+    result = kw.answer("What is the latest inflation rate?", session_id="s", message_id="m", history=[], session_state={},
+                       progress=lambda name, detail: events.append((name, detail.get("text") or detail.get("reason"))), client=client_for(platform))
+    assert result["answer"] == "Inflation in April 2026 was 2.62%."
+    assert [r.url.path for r in seen if r.url.path.endswith("/events")] == [f"{RUNS}/run-1/events"]
+    own = [e for e in events if e[0] in ("delta", "replace")]
+    assert own == [("delta", "Inflation rose 0.5% "), ("replace", "rewrite"), ("delta", "Inflation in April "), ("delta", "2026 was 2.62%.")]
+    assert ("composing", None) in events  # the stages still come from the polled run
+    # no streaming without a progress callback, nor when switched off; a refused stream costs nothing
+    seen.clear()
+    docs[:] = [run_doc("queued", []), run_doc("succeeded", ALL_DONE, OUTCOME, answer="x")]
+    kw.answer("q", session_id="s", message_id="m", history=[], session_state={}, client=client_for(platform))
+    assert not any(r.url.path.endswith("/events") for r in seen)
+
+
+def test_live_events_are_optional(monkeypatch):
+    monkeypatch.setattr(settings, "KAP_STREAM", False)
+    seen = []
+
+    def platform(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.path)
+        if request.method == "POST":
+            return httpx.Response(201, json=run_doc("queued", []))
+        return httpx.Response(200, json=run_doc("succeeded", ALL_DONE, OUTCOME, answer="x"))
+
+    kw.answer("q", session_id="s", message_id="m", history=[], session_state={}, progress=lambda n, d: None, client=client_for(platform))
+    assert not any(p.endswith("/events") for p in seen)
+    monkeypatch.setattr(settings, "KAP_STREAM", True)
+    events = []
+
+    def refusing(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/events"):
+            return httpx.Response(404, json={"message": "no"})
+        if request.method == "POST":
+            return httpx.Response(201, json=run_doc("queued", []))
+        return httpx.Response(200, json=run_doc("succeeded", ALL_DONE, OUTCOME, answer="x"))
+
+    r = kw.answer("q", session_id="s", message_id="m", history=[], session_state={}, progress=lambda n, d: events.append(n), client=client_for(refusing))
+    assert r["answer"] == "Inflation in April 2026 was 2.62%." and "delta" not in events

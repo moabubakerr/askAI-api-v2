@@ -131,13 +131,22 @@ def _shape(points: list[Point], name: str, unit: str, dp: int) -> dict:
                           "actual": _fig(p.value, dp), "unit": unit} for p in ps]}
 
 
+def candidates(agent: dict) -> list[str]:
+    """The indicator names the platform's "Did you mean?" step put into the facts (two or more): the question
+    could mean any of them. The frontend shows them as chips that resend the name (factsCandidates)."""
+    c = agent.get("candidates")
+    names = [str(x).strip() for x in c if str(x).strip()] if isinstance(c, list) else []
+    return names if len(names) >= 2 else []
+
+
 def facts_for(run: dict) -> tuple[dict, list[dict]]:
     """(facts, citations) for a finished run; ({}, []) when it has no figures to show."""
     o = run.get("outcome") or {}
-    if o.get("fallback") or o.get("verified") is False:
-        return {}, []
-    data = o.get("data")
     agent = data_facts(run.get("steps")) or {}
+    choices = candidates(agent)
+    if o.get("fallback") or o.get("verified") is False:
+        return ({"candidates": choices} if choices else {}), []
+    data = o.get("data")
     points, names = kap_chart.read_tools(data)
     from_facts = kap_chart.series_filled(run.get("steps")) or not points
     if from_facts:
@@ -178,6 +187,8 @@ def facts_for(run: dict) -> tuple[dict, list[dict]]:
         facts["note"] = str(agent["not_found"])
     if is_definition(agent):
         return {}, citations  # the answer explains the indicator and already gives its latest value: no card
+    if choices:
+        facts["candidates"] = choices
     return facts, citations
 
 

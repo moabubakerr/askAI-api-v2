@@ -21,6 +21,9 @@ What the platform returns (POST/GET /api/t/{tenant}/workflow-runs[/{id}]):
            by (agents the answer came from), route, checks, verified, fallback;
            with ?include=data also data: the agents' tool results, from which
            the chart is drawn (app/providers/kap_chart.py)
+  GET …/workflow-runs/{id}/events: the run live, as Server-Sent Events (step,
+           delta, replace, end): the composer's words reach the user as they
+           are written (KapWorkflowClient.follow)
 
 Failure is an exception (KapUnavailable), never an answer: the caller decides
 whether the code engine answers instead (KAP_FALLBACK_TO_CODE).
@@ -29,6 +32,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
 from urllib.parse import quote
 from typing import Any, Callable, Optional
@@ -292,32 +296,80 @@ class KapWorkflowClient:
         except KapUnavailable:
             pass  # best effort: the run's own time limit ends it too
 
+    def events(self, run_id: str, on_event: Callable[[str, dict], None]) -> None:
+        """Read the run's live events (Server-Sent Events) until the platform ends them. Any failure ends
+        the reading quietly: the polling loop still delivers the answer."""
+        try:
+            with self.http.stream("GET", f"{self.base}/{run_id}/events", timeout=httpx.Timeout(settings.KAP_TIMEOUT_S + 5, connect=5.0)) as r:
+                if r.status_code >= 400:
+                    return
+                name, data = "message", []
+                for line in r.iter_lines():
+                    line = line.rstrip("\r")
+                    if line.startswith("event:"):
+                        name = line[6:].strip()
+                    elif line.startswith("data:"):
+                        data.append(line[5:].strip())
+                    elif not line:  # a blank line ends a frame
+                        if data:
+                            try:
+                                on_event(name, json.loads("\n".join(data)))
+                            except ValueError:
+                                pass
+                        if name == "end":
+                            return
+                        name, data = "message", []
+        except (httpx.HTTPError, OSError) as exc:
+            log.info("live events of KAP run %s not followed: %s", run_id, exc)
+
+    def follow(self, run_id: str, progress: Callable[[str, dict], None]) -> threading.Thread:
+        """Relay the composer's words as they are written: the platform's `delta` and `replace` events
+        become the pipeline's own (see _stage in app/core/graph_v2.py, and /chat's stream), so the
+        frontend shows them with the code it already has. Other steps' text (follow-up suggestions) is
+        not answer text and is not relayed."""
+        def relay(name: str, data: dict) -> None:
+            label = str(data.get("label") or "").lower()
+            if name == "delta" and "compos" in label and data.get("text"):
+                progress("delta", {"text": data["text"], "engine": "kap", "step": data.get("label")})
+            elif name == "replace" and "compos" in label:
+                progress("replace", {"reason": "rewrite", "engine": "kap", "step": data.get("label")})
+
+        t = threading.Thread(target=self.events, args=(run_id, relay), daemon=True, name=f"kap-events-{run_id[:8]}")
+        t.start()
+        return t
+
     def run(self, question: str, context: str, meta: dict, progress: Optional[Callable[[str, dict], None]] = None,
             workflow_id: Optional[str] = None, on_update: Optional[Callable[[dict], None]] = None) -> dict:
         """Start the run and follow it to its end. Announces each step as it starts; on_update sees the
-        run after every poll (the last time with its data), e.g. to show a finished branch early."""
+        run after every poll (the last time with its data), e.g. to show a finished branch early. With
+        KAP_STREAM and a progress callback, the composer's words are relayed while it writes (follow)."""
         deadline = self.clock() + settings.KAP_TIMEOUT_S
         run = self.start(question, context, meta, workflow_id)
+        follower = self.follow(run["id"], progress) if progress and settings.KAP_STREAM and run.get("status") not in TERMINAL else None
         announced: set[str] = set()
-        while True:
-            for s in run.get("steps") or []:
-                if s.get("status") in ("running", "waiting", "done") and s.get("node_id") not in announced:
-                    announced.add(s.get("node_id"))
-                    stage = stage_of(s)
-                    if stage and progress:
-                        progress(stage, {"engine": "kap", "step": s.get("label"), "run_id": run.get("id")})
-            if run.get("status") in TERMINAL:
-                run = self.with_data(run) if run.get("status") == "succeeded" else run
+        try:
+            while True:
+                for s in run.get("steps") or []:
+                    if s.get("status") in ("running", "waiting", "done") and s.get("node_id") not in announced:
+                        announced.add(s.get("node_id"))
+                        stage = stage_of(s)
+                        if stage and progress:
+                            progress(stage, {"engine": "kap", "step": s.get("label"), "run_id": run.get("id")})
+                if run.get("status") in TERMINAL:
+                    run = self.with_data(run) if run.get("status") == "succeeded" else run
+                    if on_update:
+                        on_update(run)
+                    return run
                 if on_update:
                     on_update(run)
-                return run
-            if on_update:
-                on_update(run)
-            if self.clock() > deadline:
-                self.cancel(run["id"])
-                raise KapUnavailable(f"No answer from the KAP workflow within {settings.KAP_TIMEOUT_S:.0f} s.")
-            self.sleep(settings.KAP_POLL_S)
-            run = self.get(run["id"])
+                if self.clock() > deadline:
+                    self.cancel(run["id"])
+                    raise KapUnavailable(f"No answer from the KAP workflow within {settings.KAP_TIMEOUT_S:.0f} s.")
+                self.sleep(settings.KAP_POLL_S)
+                run = self.get(run["id"])
+        finally:
+            if follower is not None:  # the platform ends the stream with the run; the last words are relayed first
+                follower.join(timeout=2.0)
 
 
 def answer(question: str, *, session_id: str, message_id: str, history: Optional[list], session_state: Optional[dict],

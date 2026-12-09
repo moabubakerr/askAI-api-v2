@@ -159,3 +159,15 @@ def test_series_facts_use_the_catalogue_unit_with_its_scale(monkeypatch):
                                                   "values": [{"period": "2024-01-01", "value": "715.866"}, {"period": "2025-01-01", "value": "736.638"}]}]})}
     facts, _ = kap_facts.facts_for(run([], steps=[step]))
     assert facts["unit"] == "Bn QAR" and facts["last_value"] == "736.64"
+
+
+def test_did_you_mean_candidates_reach_the_panel():
+    """The platform's "Did you mean?" step puts "candidates" into the facts; the frontend shows them as chips
+    (facts.candidates) and resends the chosen name. They come through with the figures, and even when the
+    answer is a fallback."""
+    agent = {"kind": "agent", "status": "done", "output": '{"indicators": [{"name": "Real GDP"}], "candidates": ["Real GDP", "Nominal GDP"]}'}
+    facts, _ = kap_facts.facts_for(run([FIND, value("2026-04-01", 2.62)], steps=[agent]))
+    assert facts["candidates"] == ["Real GDP", "Nominal GDP"] and facts["actual"] == "2.62"
+    assert kap_facts.facts_for(run([FIND, value("2026-04-01", 2.62)], steps=[agent], fallback=True)) == ({"candidates": ["Real GDP", "Nominal GDP"]}, [])
+    one = {**agent, "output": '{"indicators": [], "candidates": ["Real GDP"]}'}
+    assert "candidates" not in kap_facts.facts_for(run([FIND, value("2026-04-01", 2.62)], steps=[one]))[0]

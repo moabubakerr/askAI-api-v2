@@ -90,6 +90,10 @@ class Settings(BaseSettings):
     # A whole answer, every step included. Runs past it are cancelled.
     KAP_TIMEOUT_S: float = 90.0
     KAP_POLL_S: float = 0.7
+    # Follow the run's live events (GET …/workflow-runs/{id}/events) beside the
+    # polling, and relay the composer's words as `delta` events while it writes.
+    # Off: the answer arrives whole, as before.
+    KAP_STREAM: bool = True
     # Earlier turns sent with each question, so "and in 2024?" can be answered.
     KAP_HISTORY_TURNS: int = 4
     # When KAP cannot answer (down, refused, timed out), answer with the code
