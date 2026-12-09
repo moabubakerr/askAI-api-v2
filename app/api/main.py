@@ -388,6 +388,9 @@ class SourceAnswer(BaseModel):
     # edit on the way to the screen.
     verified: bool = False
     readable: bool = False
+    # The workflow left this house out on purpose (Oxford is not asked a greeting): nothing to show,
+    # not an error. The frontend hides the panel; the combined text has no part for it.
+    skipped: bool = False
     facts_payload: dict = {}
     chart: Optional[dict] = None
     # Oxford only: which of their two tools produced the text above.
@@ -571,7 +574,8 @@ def _kap_combined(req: AskRequest, endpoint: str, progress=None, on_half=None) -
             # the Oxford agent step ("Oxford_Economics_Connector"; askai_oxford_agent before 9 Dec 2026) skipped: a greeting
             skipped = name == "oxford" and not error and any(s.get("kind") == "agent" and "oxford" in (s.get("label") or "").lower() and s.get("status") == "skipped"
                                                             for s in (run or {}).get("steps") or [])
-            halves[name] = SourceAnswer(source=name, ok=False, latency_ms=ms(), error=(
+            # skipped: not a failure to show; the panel stays hidden and the answer has no Oxford part
+            halves[name] = SourceAnswer(source=name, ok=False, latency_ms=ms(), skipped=skipped, error=(
                 "Oxford Economics answers questions about the economy, not greetings." if skipped else None) or
                                         error or f"The workflow's answer has no {missing} part.")
             if on_half:
@@ -597,6 +601,8 @@ def _combined_text(scai: SourceAnswer, ox: SourceAnswer) -> str:
     """
     blocks = []
     for part, title in ((scai, "SCEAI"), (ox, "Oxford Economics")):
+        if part.skipped:
+            continue
         body = part.answer if part.ok else f"_No answer: {part.error}_"
         blocks.append(f"## {title}\n\n{body}")
     return "\n\n---\n\n".join(blocks)

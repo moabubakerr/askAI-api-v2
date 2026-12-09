@@ -109,6 +109,16 @@ def test_combined_is_one_run_split_in_two(env, monkeypatch):
     assert {x["kap_run_id"] for x in env["logged"]} == {"run-9"}
 
 
+def test_combined_greeting_has_no_oxford_panel(env, monkeypatch):
+    """The combined workflow skips the Oxford step for a greeting (edge "except a5"): the half is marked
+    skipped, so the frontend hides the panel, and the joined answer has no Oxford part."""
+    greeting = {**run_doc([SCAI_PART]), "steps": [{"kind": "agent", "label": "Oxford_Economics_Connector", "status": "skipped"}]}
+    fake_runs(monkeypatch, env, combined_updates=[greeting])
+    r = ask("combined")
+    assert r.scai.ok and r.oxford.ok is False and r.oxford.skipped is True
+    assert "Oxford" not in r.answer and r.answer.startswith("## SCEAI")
+
+
 def test_combined_streams_each_half_when_ready(env, monkeypatch):
     early = run_doc([SCAI_PART], status="running")
     fake_runs(monkeypatch, env, combined_updates=[early, early, run_doc([SCAI_PART, OX_PART])])
