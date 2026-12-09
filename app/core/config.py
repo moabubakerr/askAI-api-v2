@@ -107,7 +107,7 @@ class Settings(BaseSettings):
     # after the run ends, then answer without a chart.
     KAP_DATA_WAIT_S: float = 3.0
     # /ask with the KAP engine. source=oxford runs this workflow (e.g. Request queue →
-    # Oxford Economics Connector → Display Answers); source=combined runs this one, whose Answer
+    # Oxford_Economics_Connector → Display Answers); source=combined runs this one, whose Answer
     # step takes a SCEAI branch and an Oxford branch, and splits its answer into
     # the two halves. Empty: that source is answered as without KAP (Oxford
     # called directly; combined = the SCEAI workflow and Oxford side by side).

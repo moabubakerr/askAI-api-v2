@@ -131,7 +131,7 @@ def answer_parts(run: dict) -> list:
 def render_answer(run: dict) -> str:
     """One part: its text. Several (branches that ran side by side, such as SCEAI
     and Oxford): each under its source's name, in the workflow's order. The
-    platform's own join uses step labels ("### Oxford Economics Connector"), which
+    platform's own join uses step labels ("### Oxford_Economics_Connector"), which
     are names for builders, not for readers."""
     parts = answer_parts(run)
     if len(parts) <= 1:
