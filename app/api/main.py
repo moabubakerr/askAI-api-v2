@@ -484,9 +484,10 @@ def _oxford_half(req: AskRequest, endpoint: str, progress=None) -> SourceAnswer:
 
 
 def _oxford_source(run: dict, message_id: str, latency_ms: int) -> SourceAnswer:
-    """Oxford's part of a KAP run. verified stays False: Oxford's figures are not checked (see SourceAnswer)."""
+    """Oxford's part of a KAP run. verified stays False: Oxford's figures are not checked (see SourceAnswer).
+    facts_payload.kap says which run it was, so the panel can link to the run like SCEAI's."""
     return SourceAnswer(source="oxford", ok=True, answer=kap_workflow.render_answer(run), latency_ms=latency_ms,
-                        message_id=message_id, tools_used=kap_workflow.oxford_tools(run))
+                        message_id=message_id, tools_used=kap_workflow.oxford_tools(run), facts_payload={"kap": kap_workflow.kap_ref(run)})
 
 
 def _log_oxford(req: AskRequest, part: SourceAnswer, endpoint: str, run_id: Optional[str]) -> None:

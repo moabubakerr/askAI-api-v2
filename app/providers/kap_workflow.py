@@ -173,6 +173,28 @@ def to_result(run: dict, question: str, session_state: dict, language: Optional[
     return result_of(run, question, session_state, language)
 
 
+def kap_ref(run: dict) -> dict:
+    """Which KAP run produced an answer (facts_payload.kap): the frontend's trace line and its link to the run.
+    For one half of a combined run (half_of), answered_by is that half's agents; agents are the whole run's."""
+    o = run.get("outcome") or {}
+    return {
+        "run_id": run.get("id"),
+        "workflow_id": run.get("workflow_id"),
+        "version": run.get("version"),
+        "trace_url": trace_url(run),
+        "route": [t for r in (o.get("route") or []) for t in (r.get("to") or [])],
+        # the agents of the answer text (a follow-up step is not one of them)
+        "answered_by": list(dict.fromkeys(b for p in answer_parts(run) for b in p.get("by") or [])) or o.get("by") or [],
+        # every agent the run went through, in order (the data agent fetched the figures the
+        # composer wrote up): what the frontend's KAP trace line shows
+        "agents": list(dict.fromkeys(s.get("label") for s in run.get("steps") or []
+                                     if s.get("kind") == "agent" and s.get("status") == "done" and s.get("label"))),
+        "checks": o.get("checks") or [],
+        "verified": o.get("verified"),
+        "parts": [{"source": part_title(p), "step": p.get("label"), "by": p.get("by") or []} for p in answer_parts(run)],
+    }
+
+
 def result_of(run: dict, question: str, session_state: dict, language: Optional[str]) -> dict:
     """handle_message's result from a run's answer so far (to_result checks that the run succeeded)."""
     answer = render_answer(run)
@@ -186,22 +208,7 @@ def result_of(run: dict, question: str, session_state: dict, language: Optional[
         "engine": "kap",
         "facts": {},
         "citations": [],
-        "kap": {
-            "run_id": run.get("id"),
-            "workflow_id": run.get("workflow_id"),
-            "version": run.get("version"),
-            "trace_url": trace_url(run),
-            "route": [t for r in (o.get("route") or []) for t in (r.get("to") or [])],
-            # the agents of the answer text (a follow-up step is not one of them)
-            "answered_by": list(dict.fromkeys(b for p in answer_parts(run) for b in p.get("by") or [])) or o.get("by") or [],
-            # every agent the run went through, in order (the data agent fetched the figures the
-            # composer wrote up): what the frontend's KAP trace line shows
-            "agents": list(dict.fromkeys(s.get("label") for s in run.get("steps") or []
-                                         if s.get("kind") == "agent" and s.get("status") == "done" and s.get("label"))),
-            "checks": o.get("checks") or [],
-            "verified": o.get("verified"),
-            "parts": [{"source": part_title(p), "step": p.get("label"), "by": p.get("by") or []} for p in answer_parts(run)],
-        },
+        "kap": kap_ref(run),
     }
     suggested = [f for p in (o.get("parts") or []) for f in (follow_ups_of(p) or [])]
     has_follow_up_step = any(follow_ups_of(p) is not None for p in (o.get("parts") or []))

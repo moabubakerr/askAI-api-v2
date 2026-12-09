@@ -77,7 +77,7 @@ def test_oxford_through_its_workflow(env, monkeypatch):
     fake_runs(monkeypatch, env)
     r = ask("oxford")
     assert env["runs"] == ["askai_oxford"] and r.oxford.ok and r.oxford.answer == "Oxford puts it at 2.4%."
-    assert r.oxford.verified is False and r.oxford.tools_used == ["EconomicData"]
+    assert r.oxford.verified is False and r.oxford.tools_used == ["EconomicData"] and r.oxford.facts_payload["kap"]["run_id"] == "run-9"
     assert env["logged"][0]["engine_name"] == "kap" and env["logged"][0]["kap_run_id"] == "run-9"
     # as before KAP: an Oxford-only answer joins the transcript, the session's slots unchanged
     assert [a[2] for a, _ in env["recorded"]] == ["Oxford puts it at 2.4%."]
@@ -99,6 +99,9 @@ def test_combined_is_one_run_split_in_two(env, monkeypatch):
     assert r.scai.ok and r.scai.answer == SCAI_PART["text"] and r.scai.verified is True
     assert r.scai.facts_payload["kap"]["answered_by"] == ["askai_composer_agent"]  # SCEAI's half only, not Oxford's agent
     assert r.oxford.ok and r.oxford.answer == OX_PART["text"] and r.oxford.verified is False
+    # both panels can link to the one run (the frontend's "Open the run in KAP")
+    assert r.oxford.facts_payload["kap"]["run_id"] == "run-9" and r.oxford.facts_payload["kap"]["answered_by"] == ["askai_oxford_agent"]
+    assert r.scai.facts_payload["kap"]["run_id"] == "run-9"
     assert "## SCEAI" in r.answer and "## Oxford Economics" in r.answer
     # SCEAI's half is the conversation's turn; both halves are logged against the one run
     assert len(env["recorded"]) == 1 and env["recorded"][0][1]["message_id"] == r.scai.message_id
