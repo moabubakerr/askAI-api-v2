@@ -207,6 +207,39 @@ def test_an_oxford_fallback_does_not_hide_the_sceai_half():
     assert oxford["fallback"] is True and [p["step"] for p in oxford["parts"]] == ["f4"]
 
 
+READER_PART = {"step": "rd", "label": "Reader_Agent", "kind": "agent", "by": ["Reader_Agent"], "text": '{"reading": "Prices rose a little."}'}
+
+
+def test_sceai_half_keeps_its_reading():
+    """"Read this for me" was not offered on a combined answer (10 Dec 2026): the half dropped the Reader's part."""
+    run = {"id": "r1", "status": "succeeded", "outcome": {"fallback": False, "verified": True, "parts": [
+        {"step": "v1", "label": "SCEAI", "kind": "review", "by": ["Composer_Agent"], "text": "Real GDP was 736.64 Bn QAR in 2025."},
+        READER_PART,
+        {"step": "ox", "label": "Oxford_Economics_Connector", "kind": "agent", "by": ["Oxford_Economics_Connector"], "text": "Oxford says 2.4%."},
+    ]}}
+    sceai = kw.half_of(run, "SCEAI")
+    assert [p["step"] for p in sceai["outcome"]["parts"]] == ["v1", "rd"] and sceai["outcome"]["by"] == ["Composer_Agent"]
+    r = kw.result_of(sceai, "q", {}, "en")
+    assert r["answer"] == "Real GDP was 736.64 Bn QAR in 2025." and r["readable"] is True and r["kap_reading"] == "Prices rose a little."
+    assert [p["step"] for p in kw.half_of(run, "Oxford Economics")["outcome"]["parts"]] == ["ox"]
+
+
+def test_sceai_half_waits_for_the_reader_step(monkeypatch):
+    """The SCEAI half is reported once its Reader step has finished, so the reading is in it."""
+    monkeypatch.setattr(settings, "KAP_COMBINED_WORKFLOW_ID", "askai_combined")
+    monkeypatch.setattr(settings, "KAP_STREAM", False)
+    steps = ROUTER_DONE + [step("rd", "agent", "Reader_Agent", "pending"), step("ox", "agent", "Oxford_Economics_Connector", "running")]
+    sceai = {"step": "v", "label": "Numeric verifier", "kind": "review", "by": ["askai_composer_agent"], "text": "Inflation was 2.62%."}
+    early = run_doc("running", steps, {**OUTCOME, "parts": [sceai]})
+    reader_done = run_doc("running", [{**s, "status": "done"} if s["node_id"] == "rd" else s for s in steps], {**OUTCOME, "parts": [sceai, READER_PART]})
+    final = run_doc("succeeded", [{**s, "status": "done"} for s in steps], {**OUTCOME, "parts": [sceai, READER_PART, {"step": "ox", "label": "Oxford_Economics_Connector", "kind": "agent", "by": ["Oxford_Economics_Connector"], "text": "2.4%."}], "data": {"ready": True}})
+    halves = []
+    kw.run_combined("q", session_id="s", message_id="m", history=[], on_half=lambda src, run: halves.append((src, [p["step"] for p in run["outcome"]["parts"]])),
+                    client=client_for(Platform([early, early, reader_done, final])))
+    assert halves == [("SCEAI", ["v", "rd", "ox"]), ("Oxford Economics", ["v", "rd", "ox"])]
+    assert kw.side_steps_pending(early, "SCEAI") and not kw.side_steps_pending(early, "Oxford Economics") and not kw.side_steps_pending(final, "SCEAI")
+
+
 def test_feedback_is_forwarded_to_the_kap_run():
     """A user's rating also goes to the platform, which attaches it to the run that wrote the answer."""
     seen = []

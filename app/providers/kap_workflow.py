@@ -45,6 +45,8 @@ from app.providers import kap_chart, kap_facts
 log = logging.getLogger(__name__)
 
 TERMINAL = ("succeeded", "failed", "cancelled")
+# words in the labels of the steps whose parts are side parts (Reader_Agent, Follow_up_Suggestions)
+SIDE_STEP_WORDS = ("reader", "read this", "follow")
 MAX_TURN_TEXT = 1200
 
 # The pipeline's progress stages (see _stage in app/core/graph_v2.py), so the
@@ -170,13 +172,30 @@ def parts_by_source(run: dict) -> dict[str, list]:
 
 
 def half_of(run: dict, source: str) -> dict:
-    """The run as if its answer were only `source`'s parts (one half of a combined answer)."""
+    """The run as if its answer were only `source`'s parts (one half of a combined answer): its answer text
+    and its side parts (the reading, follow-ups), so "Read this for me" is offered on SCEAI's half too."""
     o = run.get("outcome") or {}
-    parts = parts_by_source(run).get(source, [])
-    by = list(dict.fromkeys(b for p in parts for b in p.get("by") or []))  # this half's agents, not the whole run's
+    answer = parts_by_source(run).get(source, [])
+    parts = [p for p in o.get("parts") or [] if p in answer or (is_side_part(p) and part_title(p) == source)]
+    by = list(dict.fromkeys(b for p in answer for b in p.get("by") or []))  # this half's agents, not the whole run's
     # this half's fallback, not the whole run's: "Oxford unavailable" must not hide SCEAI's facts and chart
-    fallback = any(p.get("kind") == "fallback" for p in parts) if parts else bool(o.get("fallback"))
+    fallback = any(p.get("kind") == "fallback" for p in answer) if answer else bool(o.get("fallback"))
     return {**run, "outcome": {**o, "parts": parts, "by": by, "fallback": fallback}}
+
+
+def side_steps_pending(run: dict, source: str) -> bool:
+    """Whether a side step of `source`'s half (the Reader Agent, a follow-up step) is still to run: its part
+    joins the answer later, so the half is not reported before it. Only steps whose label names the
+    reader or the follow-ups count; a finished run has none."""
+    if run.get("status") in TERMINAL:
+        return False
+    for s in run.get("steps") or []:
+        label = (s.get("label") or "").lower()
+        if s.get("status") in ("done", "failed", "skipped") or not any(w in label for w in SIDE_STEP_WORDS):
+            continue
+        if ("oxford" in label) == (source == "Oxford Economics"):
+            return True
+    return False
 
 
 def oxford_tools(run: dict) -> list[str]:
@@ -446,7 +465,7 @@ def run_combined(question: str, *, session_id: str, message_id: str, history: Op
 
     def update(run: dict) -> None:
         for source in parts_by_source(run):
-            if source not in seen:
+            if source not in seen and not side_steps_pending(run, source):  # SCEAI's half waits for its Reader step
                 seen.add(source)
                 data_ready = ((run.get("outcome") or {}).get("data") or {}).get("ready")
                 on_half(source, client.with_data(run) if source == "SCEAI" and not data_ready else run)
