@@ -145,22 +145,18 @@ def read_endpoint(req: ChatRequest):
     return ReadResponse(**{k: v for k, v in result.items() if k not in internal})
 
 
-READ_DISCLAIMER = {"en": "Generated from the checked answer above, in plain language. Not Council analysis.",
-                   "ar": "صياغة مبسّطة مولَّدة من الإجابة المدقَّقة أعلاه، وليست تحليلاً من المجلس."}
-
-
 def _kap_read(req: ChatRequest) -> ReadResponse:
     """"Read this for me" on the KAP engine: the workflow's Reader Agent already retold the checked answer
     when the question was answered (kap_workflow.reading_of), and the turn kept it. No second run: the
     reading is served from the turn, with the run it came from. The code engine's reading view (headline,
-    evidence, Council analysis) is built on that engine's facts and is not used here."""
+    evidence, Council analysis) is built on that engine's facts and is not used here. No disclaimer line under the
+    reading (user decision, 10 Dec 2026): the frontend shows one only when the service sends it."""
     turn = conversations.find_reading(req.session_id, req.message)
     if not turn:
         return ReadResponse(ok=False, readable=False,
                             message="No plain-language reading was kept for this answer. Ask the question again to get one.")
-    language = "ar" if _language_of(req.message) == "ar" else "en"
     return ReadResponse(ok=True, readable=True, message_id=turn.get("message_id") or None, headline=None, one_liner=None,
-                        council_analysis=[], evidence=[], narration=turn["reading"], disclaimer=READ_DISCLAIMER[language],
+                        council_analysis=[], evidence=[], narration=turn["reading"], disclaimer=None,
                         facts_payload={"kap": {"message_id": turn.get("message_id")}}, verified=True)
 
 

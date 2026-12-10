@@ -58,7 +58,7 @@ def test_read_this_for_me_serves_the_workflows_reading(engines, monkeypatch):
     assert main._chat_body(result, message_id)["readable"] is True
     read = main.read_endpoint(req)
     assert read.ok and read.readable and read.narration == "Prices rose a little." and read.message_id == message_id
-    assert read.council_analysis == [] and read.evidence == [] and read.headline is None and "plain language" in read.disclaimer
+    assert read.council_analysis == [] and read.evidence == [] and read.headline is None and read.disclaimer is None  # no line under the reading (10 Dec 2026)
     # a question this session never asked (or whose turn has no reading): no second run, a plain message
     miss = main.read_endpoint(main.ChatRequest(message="Something else", session_id="s-read"))
     assert miss.ok is False and miss.readable is False and not engines["code"]
