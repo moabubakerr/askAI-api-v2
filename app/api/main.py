@@ -85,6 +85,7 @@ class ReadResponse(BaseModel):
     """
     ok: bool
     readable: bool = False              # same meaning as on /chat
+    message_id: str = ""                # KAP engine: the answer this reading retells
     message: Optional[str] = None       # only when ok is false
     headline: Optional[dict] = None     # single-reading answers only
     one_liner: Optional[str] = None
@@ -117,6 +118,8 @@ def read_endpoint(req: ChatRequest):
     """"Read this for me" — the readings formatted for a person, rather than as
     one paragraph of prose. Takes the same request as /chat."""
     started = time.perf_counter()
+    if kap_workflow.enabled():
+        return _kap_read(req)
     result = read_message(
         user_message=req.message,
         conversation_context=_context_for(req),
@@ -140,6 +143,25 @@ def read_endpoint(req: ChatRequest):
     # excluded explicitly rather than relying on the model to drop unknown keys.
     internal = {"session_state", "turn_slots", "language"}
     return ReadResponse(**{k: v for k, v in result.items() if k not in internal})
+
+
+READ_DISCLAIMER = {"en": "Generated from the checked answer above, in plain language. Not Council analysis.",
+                   "ar": "صياغة مبسّطة مولَّدة من الإجابة المدقَّقة أعلاه، وليست تحليلاً من المجلس."}
+
+
+def _kap_read(req: ChatRequest) -> ReadResponse:
+    """"Read this for me" on the KAP engine: the workflow's Reader Agent already retold the checked answer
+    when the question was answered (kap_workflow.reading_of), and the turn kept it. No second run: the
+    reading is served from the turn, with the run it came from. The code engine's reading view (headline,
+    evidence, Council analysis) is built on that engine's facts and is not used here."""
+    turn = conversations.find_reading(req.session_id, req.message)
+    if not turn:
+        return ReadResponse(ok=False, readable=False,
+                            message="No plain-language reading was kept for this answer. Ask the question again to get one.")
+    language = "ar" if _language_of(req.message) == "ar" else "en"
+    return ReadResponse(ok=True, readable=True, message_id=turn.get("message_id") or None, headline=None, one_liner=None,
+                        council_analysis=[], evidence=[], narration=turn["reading"], disclaimer=READ_DISCLAIMER[language],
+                        facts_payload={"kap": {"message_id": turn.get("message_id")}}, verified=True)
 
 
 def _run_chat(req: ChatRequest, progress=None, endpoint: str = "chat") -> tuple[dict, str, int]:
@@ -166,7 +188,7 @@ def _run_chat(req: ChatRequest, progress=None, endpoint: str = "chat") -> tuple[
                           result.get("answer_for_history") or result["answer"],
                           result["session_state"], message_id=message_id,
                           slots=result.get("turn_slots"),
-                          language=result.get("language"))
+                          language=result.get("language"), reading=result.get("kap_reading"))
     latency_ms = int((time.perf_counter() - started) * 1000)
     message_log.log(message_id=message_id, session_id=req.session_id, endpoint=endpoint,
                      question=req.message, answer=result["answer"],
@@ -584,10 +606,11 @@ def _kap_combined(req: AskRequest, endpoint: str, progress=None, on_half=None) -
     # Only the halves this run produced: a fallback half recorded itself (_run_chat, _oxford_answer).
     if halves["scai"].ok and halves["scai"].message_id == scai_id:
         conversations.record(req.session_id, req.message, scai_result.get("answer_for_history") or scai_result["answer"],
-                              scai_result["session_state"], message_id=scai_id, slots=scai_result.get("turn_slots"), language=language)
+                              scai_result["session_state"], message_id=scai_id, slots=scai_result.get("turn_slots"), language=language,
+                              reading=scai_result.get("kap_reading"))
         message_log.log(message_id=scai_id, session_id=req.session_id, endpoint=f"{endpoint}-scai", question=req.message,
                          answer=scai_result["answer"], payload=scai_result["facts_payload"], language=language,
-                         readable=False, latency_ms=halves["scai"].latency_ms, engine_name="kap", kap_run_id=run_id)
+                         readable=scai_result.get("readable", False), latency_ms=halves["scai"].latency_ms, engine_name="kap", kap_run_id=run_id)
     if halves["oxford"].ok and halves["oxford"].message_id == ox_id:
         _log_oxford(req, halves["oxford"], f"{endpoint}-oxford", run_id)
     return halves["scai"], halves["oxford"], (scai_result if halves["scai"].ok else None)

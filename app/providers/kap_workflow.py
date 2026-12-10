@@ -108,9 +108,8 @@ def part_title(part: dict) -> str:
     return "Oxford Economics" if "oxford" in names else "SCEAI"
 
 
-def follow_ups_of(part: dict) -> Optional[list]:
-    """A follow-up step's suggestions when this part is one ({"follow_ups": [...]}), else None. Such a
-    part feeds the reply's follow_ups, never its text."""
+def json_part(part: dict) -> Optional[dict]:
+    """The JSON object a side step wrote as its part (follow-ups, reading), else None."""
     text = (part.get("text") or "").strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
     if not text.startswith("{"):
         return None
@@ -118,14 +117,34 @@ def follow_ups_of(part: dict) -> Optional[list]:
         obj = json.loads(text)
     except ValueError:
         return None
-    if isinstance(obj, dict) and isinstance(obj.get("follow_ups"), list):
+    return obj if isinstance(obj, dict) else None
+
+
+def follow_ups_of(part: dict) -> Optional[list]:
+    """A follow-up step's suggestions when this part is one ({"follow_ups": [...]}), else None. Such a
+    part feeds the reply's follow_ups, never its text."""
+    obj = json_part(part)
+    if obj is not None and isinstance(obj.get("follow_ups"), list):
         return [str(x).strip() for x in obj["follow_ups"] if str(x).strip()]
     return None
 
 
+def reading_of(part: dict) -> Optional[str]:
+    """The Reader Agent's plain-language retelling when this part is one ({"reading": "..."}), else None.
+    "Read this for me": kept beside the answer (facts_payload.kap.reading), never shown as the answer."""
+    obj = json_part(part)
+    if obj is not None and isinstance(obj.get("reading"), str):
+        return obj["reading"].strip()
+    return None
+
+
+def is_side_part(part: dict) -> bool:
+    return follow_ups_of(part) is not None or reading_of(part) is not None
+
+
 def answer_parts(run: dict) -> list:
-    """The parts that are answer text (not empty, not follow-up suggestions)."""
-    return [p for p in ((run.get("outcome") or {}).get("parts") or []) if (p.get("text") or "").strip() and follow_ups_of(p) is None]
+    """The parts that are answer text (not empty, not follow-up suggestions, not the reading)."""
+    return [p for p in ((run.get("outcome") or {}).get("parts") or []) if (p.get("text") or "").strip() and not is_side_part(p)]
 
 
 def render_answer(run: dict) -> str:
@@ -212,6 +231,9 @@ def result_of(run: dict, question: str, session_state: dict, language: Optional[
     }
     suggested = [f for p in (o.get("parts") or []) for f in (follow_ups_of(p) or [])]
     has_follow_up_step = any(follow_ups_of(p) is not None for p in (o.get("parts") or []))
+    reading = next((r for p in (o.get("parts") or []) for r in [reading_of(p)] if r), "")
+    if reading:  # the Reader Agent's "Read this for me" retelling of the checked answer
+        payload["kap"]["reading"] = reading
     if o.get("verified") is False:
         # The key the response and the message log read as "not verified".
         payload["_verifier_rejected_numbers"] = [c.get("note") for c in o.get("checks") or [] if not c.get("passed")]
@@ -235,8 +257,11 @@ def result_of(run: dict, question: str, session_state: dict, language: Optional[
         "session_state": dict(session_state or {}),
         "turn_slots": {},
         "language": language,
-        "readable": False,
+        # "Read this for me" is offered when the workflow's Reader Agent retold the answer (main /read serves it)
+        "readable": bool(reading),
     }
+    if reading:
+        result["kap_reading"] = reading
     if has_follow_up_step:  # the workflow suggests next questions itself (main._follow_ups uses them)
         result["kap_follow_ups"] = suggested
     return result

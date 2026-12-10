@@ -130,6 +130,18 @@ def test_follow_up_step_is_not_answer_text():
     assert "kap_follow_ups" not in kw.to_result(run_doc("succeeded", ALL_DONE, OUTCOME, answer="x"), "q", {}, "en")
 
 
+def test_reader_step_is_kept_beside_the_answer():
+    """The Reader Agent ("Read this for me") retells the checked answer as {"reading": ...}: not answer text."""
+    reader = {"step": "rd", "label": "Reader_Agent", "kind": "agent", "by": ["Reader_Agent"], "text": '```json\n{"reading": "Prices rose a little: 2.62% in April 2026."}\n```'}
+    run = run_doc("succeeded", ALL_DONE, {**OUTCOME, "parts": [OUTCOME["parts"][0], reader], "by": ["askai_composer_agent", "Reader_Agent"]})
+    r = kw.to_result(run, "q", {}, "en")
+    assert r["answer"] == "Inflation in April 2026 was 2.62%."
+    assert r["facts_payload"]["kap"]["reading"] == "Prices rose a little: 2.62% in April 2026."
+    assert r["readable"] is True and r["kap_reading"] == "Prices rose a little: 2.62% in April 2026."  # "Read this for me" is offered
+    assert r["facts_payload"]["kap"]["answered_by"] == ["askai_composer_agent"] and len(r["facts_payload"]["kap"]["parts"]) == 1
+    assert "reading" not in kw.to_result(run_doc("succeeded", ALL_DONE, OUTCOME, answer="x"), "q", {}, "en")["facts_payload"]["kap"]
+
+
 def test_two_parts_are_shown_under_their_sources():
     outcome = {**OUTCOME, "parts": [OUTCOME["parts"][0], {"step": "o", "label": "askai_oxford_agent", "kind": "agent", "by": ["askai_oxford_agent"],
                                                           "text": "Oxford Economics puts inflation at 2.4%."}]}

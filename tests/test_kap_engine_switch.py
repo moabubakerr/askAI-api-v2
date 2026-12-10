@@ -45,6 +45,25 @@ def test_kap_engine(engines, monkeypatch):
     assert question == "What is the latest inflation rate?" and kw["session_id"] == "s-switch" and kw["message_id"] == "m-1"
 
 
+def test_read_this_for_me_serves_the_workflows_reading(engines, monkeypatch):
+    """/read on the KAP engine returns the Reader Agent's retelling kept with the turn, without a second run."""
+    monkeypatch.setattr(settings, "ASKAI_ENGINE", "kap")
+    monkeypatch.setattr(main.message_log, "log", lambda **kw: None)
+    monkeypatch.setattr(kap_workflow, "answer", lambda question, **kw: {
+        "answer": "Inflation in April 2026 was 2.62%.", "answer_for_history": "Inflation in April 2026 was 2.62%.",
+        "facts_payload": {"ok": True, "kap": {"run_id": "run-1", "reading": "Prices rose a little."}}, "session_state": {}, "turn_slots": {},
+        "language": "en", "readable": True, "kap_reading": "Prices rose a little."})
+    req = main.ChatRequest(message="What is the latest inflation rate?", session_id="s-read")
+    result, message_id, _ = main._run_chat(req)
+    assert main._chat_body(result, message_id)["readable"] is True
+    read = main.read_endpoint(req)
+    assert read.ok and read.readable and read.narration == "Prices rose a little." and read.message_id == message_id
+    assert read.council_analysis == [] and read.evidence == [] and read.headline is None and "plain language" in read.disclaimer
+    # a question this session never asked (or whose turn has no reading): no second run, a plain message
+    miss = main.read_endpoint(main.ChatRequest(message="Something else", session_id="s-read"))
+    assert miss.ok is False and miss.readable is False and not engines["code"]
+
+
 def test_kap_failure_falls_back_to_code(engines, monkeypatch):
     monkeypatch.setattr(settings, "ASKAI_ENGINE", "kap")
     engines["kap_fails"] = True

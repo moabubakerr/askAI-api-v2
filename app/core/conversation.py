@@ -169,7 +169,7 @@ class ConversationStore:
 
     def record(self, session_id: str, user_message: str, answer: str, state: dict,
                message_id: Optional[str] = None, slots: Optional[dict] = None,
-               language: Optional[str] = None) -> None:
+               language: Optional[str] = None, reading: Optional[str] = None) -> None:
         with self._lock:
             self._evict()
             session = self._session(session_id)
@@ -179,8 +179,23 @@ class ConversationStore:
                                       # What this turn was actually ABOUT, as the
                                       # pipeline resolved it. See render_context.
                                       "slots": dict(slots or {}),
-                                      "language": language})
+                                      "language": language,
+                                      # The KAP workflow's plain-language retelling of the answer
+                                      # ("Read this for me"), served by /read without a second run.
+                                      "reading": (reading or "").strip() or None})
             session["state"] = dict(state or {})
+
+    def find_reading(self, session_id: str, user_message: str) -> Optional[dict]:
+        """The latest turn of this session that asked `user_message` and has a reading, if still in memory."""
+        q = (user_message or "").strip()[:MAX_STORED_QUESTION]
+        with self._lock:
+            session = self._sessions.get(session_id)
+            if not session:
+                return None
+            for turn in reversed(session["turns"]):
+                if turn.get("user") == q and turn.get("reading"):
+                    return dict(turn)
+        return None
 
     def find_turn(self, session_id: str, message_id: str) -> Optional[dict]:
         """The exchange a message id refers to, if it is still in memory.
